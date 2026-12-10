@@ -39,6 +39,7 @@ from engine.provenance import (
     write_json_atomic,
 )
 from engine.serialization import to_jsonable
+from engine.timing import assess_timing, gap_is_short, segment_boundaries
 
 SUPPORTED_FORMATS = ("xtc", "trr", "dcd")
 
@@ -100,23 +101,25 @@ def _runs(mask: np.ndarray) -> List[Tuple[int, int]]:
     return list(zip(starts.tolist(), ends.tolist()))
 
 
-def _close_gaps(mask: np.ndarray, gap_tolerance: int) -> np.ndarray:
-    if gap_tolerance <= 0 or mask.size == 0:
+def _close_gaps(mask: np.ndarray, gap_tolerance: int, edges=None, max_time=None) -> np.ndarray:
+    if (edges is None and gap_tolerance <= 0) or mask.size == 0:
         return mask
     mask = mask.copy()
     runs = _runs(mask)
     for (_, a_end), (b_start, _) in zip(runs, runs[1:]):
-        if b_start - a_end - 1 <= gap_tolerance:
+        if gap_is_short(a_end, b_start, gap_tolerance, edges, max_time):
             mask[a_end + 1 : b_start] = True
     return mask
 
 
-def _apply_min_run(mask: np.ndarray, min_run_length: int) -> np.ndarray:
-    if min_run_length <= 1 or mask.size == 0:
+def _apply_min_run(mask: np.ndarray, min_run_length: int, edges=None, min_time=None) -> np.ndarray:
+    if (edges is None and min_run_length <= 1) or mask.size == 0:
         return mask
     mask = mask.copy()
     for start, end in _runs(mask):
-        if end - start + 1 < min_run_length:
+        too_short = (end - start + 1 < min_run_length if edges is None
+                     else edges[end + 1] - edges[start] + 1e-9 < min_time)
+        if too_short:
             mask[start : end + 1] = False
     return mask
 
@@ -135,7 +138,7 @@ def select_frames(
 
     ``min_run_length`` / ``gap_tolerance`` count *analysed* frames (rows of ``per_frame``), so with a
     stride of 10 a run of 5 means 50 trajectory frames. ``min_run_time`` / ``gap_tolerance_time`` (ps) state
-    the same thing in time and are converted with the median sampling interval of ``per_frame``.
+    the same thing in time using the midpoint boundaries of the sampled frames.
     """
     per_frame = per_frame.reset_index(drop=True)  # positional logic below must not depend on a filtered index
     metric, op, threshold = parse_rule(rule)
@@ -148,25 +151,29 @@ def select_frames(
         values = pd.to_numeric(per_frame[metric], errors="coerce").to_numpy(float)
 
     times_all = per_frame["time"].to_numpy(float) if "time" in per_frame.columns else None
-    dt = float("nan")
-    if times_all is not None and len(times_all) > 1:
-        diffs = np.diff(times_all)
-        diffs = diffs[np.isfinite(diffs) & (diffs > 0)]
-        dt = float(np.median(diffs)) if diffs.size else float("nan")
-    if gap_tolerance_time is not None:
-        if np.isfinite(dt):
-            gap_tolerance = int(np.floor(gap_tolerance_time / dt + 1e-9))
+    timing = assess_timing(range(len(per_frame)), times_all if times_all is not None else [])
+    dt = timing.dt
+    edges = None
+    for limit in (gap_tolerance_time, min_run_time):
+        if limit is not None:
+            if not np.isfinite(limit) or limit < 0:
+                raise ValueError("Time thresholds must be finite and nonnegative")
+            if not timing.usable:
+                raise ValueError("Time thresholds need at least two frames with strictly increasing time stamps")
+    if gap_tolerance_time is not None or min_run_time is not None:
+        if timing.uniform:
+            if gap_tolerance_time is not None:
+                gap_tolerance = int(np.floor(gap_tolerance_time / dt + 1e-9))
+            if min_run_time is not None:
+                min_run_length = int(np.ceil(min_run_time / dt - 1e-9))
         else:
-            raise ValueError("gap_tolerance_time needs at least two frames with increasing time stamps")
-    if min_run_time is not None:
-        if np.isfinite(dt):
-            min_run_length = int(np.ceil(min_run_time / dt - 1e-9))
-        else:
-            raise ValueError("min_run_time needs at least two frames with increasing time stamps")
+            edges = segment_boundaries(times_all)
 
     mask = _apply_rule(values, op, threshold)
-    mask = _close_gaps(mask, int(gap_tolerance))
-    mask = _apply_min_run(mask, int(min_run_length))
+    gap_edges = edges if gap_tolerance_time is not None else None
+    run_edges = edges if min_run_time is not None else None
+    mask = _close_gaps(mask, int(gap_tolerance), gap_edges, gap_tolerance_time)
+    mask = _apply_min_run(mask, int(min_run_length), run_edges, min_run_time)
 
     frame_indices = per_frame["frame"].to_numpy().astype(int) if "frame" in per_frame.columns else np.arange(len(per_frame))
     times = times_all if times_all is not None else np.zeros(len(per_frame))
@@ -188,8 +195,8 @@ def select_frames(
         "metric": metric,
         "operator": op,
         "threshold": threshold,
-        "min_run_length": int(min_run_length),
-        "gap_tolerance": int(gap_tolerance),
+        "min_run_length": int(min_run_length) if run_edges is None else None,
+        "gap_tolerance": int(gap_tolerance) if gap_edges is None else None,
         "min_run_time": min_run_time,
         "gap_tolerance_time": gap_tolerance_time,
         "sampling_interval": None if not np.isfinite(dt) else dt,

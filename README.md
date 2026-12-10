@@ -28,6 +28,8 @@ around my protein? And: *would the answer change if I had saved frames less ofte
 
 ## Try it in two minutes
 
+The [AMAZONIA WORKS pilot](https://sozlab.amazoniaworks.com/sozlab/) runs SOZLab on a research workstation. Create a tester account to run the built-in example or upload a small GRO/XTC pair, inspect the occupancy trace and download the report and data. See the [pilot guide](web/README.md) for limits and retention.
+
 ```bash
 pip install -e .
 sozlab-gui --demo                    # a built-in synthetic hydrated solute: no data needed

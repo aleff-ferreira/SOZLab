@@ -49,7 +49,6 @@ from engine.timing import (
     FrameTiming,
     assess_timing,
     detect_time_source,
-    gap_tolerance_in_frames,
 )
 from engine.trust import build_trust
 from engine.units import to_internal_length
@@ -312,17 +311,19 @@ class SOZAnalysisEngine:
         for note in timing.notes:
             warnings.append(f"Timing: {note}")
         gap = options.gap_tolerance
-        if options.gap_tolerance_time:
-            gap = gap_tolerance_in_frames(options.gap_tolerance_time, timing)
-            if not timing.usable:
-                warnings.append("gap_tolerance_time needs a usable sampling interval; the frame-based tolerance is used.")
-                gap = options.gap_tolerance
+        gap_time = options.gap_tolerance_time
+        if gap_time is not None and (not np.isfinite(gap_time) or gap_time < 0):
+            raise ValueError("gap_tolerance_time must be finite and nonnegative")
+        if gap_time is not None and not timing.usable:
+            warnings.append("gap_tolerance_time needs a usable sampling interval; the frame-based tolerance is used.")
+            gap_time = None
         n_blocks = int(max(2, options.uncertainty_blocks))
 
         # ---- per-SOZ results --------------------------------------------------------------------------
         soz_results: Dict[str, SOZResult] = {}
         for soz in project.sozs:
-            stats = accs[soz.name].finalize(time_unit=time_unit, timing=timing, n_blocks=n_blocks, gap_tolerance=gap)
+            stats = accs[soz.name].finalize(time_unit=time_unit, timing=timing, n_blocks=n_blocks,
+                                            gap_tolerance=gap, gap_tolerance_time=gap_time)
             summary = stats["summary"]
             per_frame = stats["per_frame"]
             min_df = None
@@ -333,11 +334,11 @@ class SOZAnalysisEngine:
                         [per_frame.reset_index(drop=True), min_df.drop(columns=["frame", "time"]).reset_index(drop=True)],
                         axis=1,
                     )
-            sens = _stride_sensitivity(soz.name, summary, light, timing, gap, n_blocks)
+            sens = _stride_sensitivity(soz.name, summary, light, timing, gap, n_blocks, gap_time)
             summary["stride_sensitivity"] = sens
             summary["tau_extrapolation"] = _extrapolate_tau(sens)
-            summary["gap_tolerance_samples"] = gap
-            summary["gap_tolerance_time"] = float(gap * timing.dt) if timing.usable else float("nan")
+            summary["gap_tolerance_samples"] = summary["residence"]["gap_tolerance_samples"]
+            summary["gap_tolerance_time"] = summary["residence"]["gap_tolerance_time"]
             soz_results[soz.name] = SOZResult(
                 name=soz.name,
                 summary=summary,
@@ -516,7 +517,7 @@ def _min_distance_dataframe(min_distances: List[Dict[str, float]], frame_times: 
 
 
 def _stride_sensitivity(name: str, summary: Dict[str, object], light: Dict[Tuple[str, int], StatsAccumulator],
-                        timing: FrameTiming, gap: int, n_blocks: int) -> List[Dict[str, object]]:
+                        timing: FrameTiming, gap: int, n_blocks: int, gap_time: Optional[float] = None) -> List[Dict[str, object]]:
     """How much do the headline numbers change if sampling were 2x/4x coarser?"""
 
     def pick(sm: Dict[str, object], mult: int) -> Dict[str, object]:
@@ -540,7 +541,8 @@ def _stride_sensitivity(name: str, summary: Dict[str, object], light: Dict[Tuple
         if acc is None:
             continue
         sub = assess_timing(acc.frame_labels, acc.frame_times, timing.source, timing.time_unit)
-        sm = acc.finalize(time_unit=timing.time_unit, timing=sub, n_blocks=n_blocks, gap_tolerance=max(gap // m, 0))["summary"]
+        sm = acc.finalize(time_unit=timing.time_unit, timing=sub, n_blocks=n_blocks,
+                          gap_tolerance=max(gap // m, 0), gap_tolerance_time=gap_time)["summary"]
         rows.append(pick(sm, m))
     base = rows[0]
     for row in rows[1:]:

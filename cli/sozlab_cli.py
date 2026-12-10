@@ -18,7 +18,7 @@ from engine.extract import (
 )
 from engine.logging_utils import setup_run_logger
 from engine.provenance import InputsChangedError, verify_inputs
-from engine.report import generate_report
+from engine.models import ProjectConfig
 from engine.validation import validate_project
 
 
@@ -81,7 +81,7 @@ def run_command(args: argparse.Namespace) -> int:
         command_line=_command_line(),
         use_cache=not args.no_cache,
     )
-    paths = export_results(result, project)
+    paths = export_results(result, project, include_report=args.report, command_line=_command_line())
     print(f"Results written to {paths['output_dir']}")
     print(f"Log written to {log_path}")
     qc = result.qc_summary or {}
@@ -99,8 +99,7 @@ def run_command(args: argparse.Namespace) -> int:
         if len(analysis_warnings) > 10:
             print(f"  ... {len(analysis_warnings) - 10} more in metadata.json")
     if args.report:
-        report_path = generate_report(result, project, command_line=_command_line())
-        print(f"Report written to {report_path}")
+        print(f"Report written to {paths['report']}")
     return 0
 
 
@@ -122,7 +121,11 @@ def validate_command(args: argparse.Namespace) -> int:
 def extract_command(args: argparse.Namespace) -> int:
     out_dir_log = args.output
     if args.from_results:
-        project = load_project_json(args.project)
+        if args.project:
+            project = load_project_json(args.project)
+        else:
+            with open(os.path.join(args.from_results, "metadata.json"), encoding="utf-8") as handle:
+                project = ProjectConfig.from_dict(json.load(handle)["project"])
         out_dir = args.out or project.extraction.output_dir
         rule = args.rule or project.extraction.rule or "n_solvent>=1"
         outputs, selection = extract_from_results(
@@ -213,8 +216,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--debug", action="store_true", help="show full tracebacks")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    def common(sp, window: bool = True) -> None:
-        sp.add_argument("--project", required=True, help="Project JSON file")
+    def common(sp, window: bool = True, require_project: bool = True) -> None:
+        sp.add_argument("--project", required=require_project, help="Project JSON file")
         sp.add_argument("--workers", type=int, help="CPU worker count (0 or omit for auto)")
         if window:
             sp.add_argument("--dt", type=float, help="ps per trajectory frame (for formats without time stamps)")
@@ -239,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     validate_parser.set_defaults(func=validate_command)
 
     extract_parser = subparsers.add_parser("extract", help="Extract frames by occupancy rule")
-    common(extract_parser)
+    common(extract_parser, require_project=False)
     extract_parser.add_argument("--soz", help="SOZ name to filter")
     extract_parser.add_argument("--rule", help="Rule string, e.g. n_solvent>=1")
     extract_parser.add_argument("--min-run", type=int, help="Minimum consecutive analysed frames")
@@ -269,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
     selftest_parser.set_defaults(func=selftest_command)
 
     args = parser.parse_args(argv)
+    if args.command == "extract" and not args.project and (not args.from_results or args.use_project_paths):
+        parser.error("extract requires --project unless reading --from-results with the recorded input paths")
     try:
         return int(args.func(args) or 0)
     except (InputsChangedError, ExtractionMismatchError, PartialResultError) as exc:

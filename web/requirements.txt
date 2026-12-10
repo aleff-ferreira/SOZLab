@@ -1,0 +1,4 @@
+Django~=5.2.20
+gunicorn~=26.2.0
+whitenoise~=6.12
+py-landlock==0.1.1

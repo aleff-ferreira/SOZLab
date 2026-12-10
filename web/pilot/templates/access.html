@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}{% if register %}Criar conta{% else %}Entrar{% endif %} · SOZLab{% endblock %}
+{% block body %}
+<div class="access">
+  <section class="intro">
+    <h1>A água ao redor<br>do soluto<span>.</span></h1>
+    <p>Meça a ocupação, o tempo de residência e a densidade da água em uma trajetória molecular.</p>
+    {% include "plate.html" %}
+  </section>
+  <section class="panel auth">
+    <h2>{% if register %}Criar conta de teste{% else %}Entrar no SOZLab{% endif %}</h2>
+    <p>{% if register %}Escolha um usuário e uma senha de pelo menos 12 caracteres. Sua conta dá acesso às suas análises nesta estação.{% else %}Use sua conta do piloto para executar o exemplo ou analisar seus arquivos GRO e XTC.{% endif %}</p>
+    <form method="post">{% csrf_token %}
+      {{ form.non_field_errors }}
+      {% for field in form %}<div class="field">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endfor %}
+      <button class="primary" type="submit">{% if register %}Criar conta{% else %}Entrar{% endif %}</button>
+    </form>
+    {% if register %}<a href="{% url 'login' %}">Já tenho conta</a>{% else %}<a href="{% url 'register' %}">Criar conta de teste</a>{% endif %}
+  </section>
+</div>
+{% endblock %}
