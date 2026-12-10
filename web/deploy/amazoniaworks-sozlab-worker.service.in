@@ -1,0 +1,24 @@
+[Unit]
+Description=SOZLab workstation analysis queue
+
+[Service]
+WorkingDirectory=@CHECKOUT@/web
+EnvironmentFile=%h/.config/amazoniaworks-sozlab/pilot.env
+Environment=SOZLAB_REVISION=@REVISION@
+ExecStart=@CHECKOUT@/venv/bin/python manage.py work
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=@CHECKOUT@ %h/.local/share/amazoniaworks-sozlab/demo
+BindPaths=%h/.local/state/amazoniaworks-sozlab
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=1536M
+CPUQuota=150%
+TasksMax=32
+
+[Install]
+WantedBy=default.target

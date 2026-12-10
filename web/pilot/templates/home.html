@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Bancada · SOZLab{% endblock %}
+{% block body %}
+<div class="heading"><h1>Bancada de solvatação</h1><p>Escolha uma trajetória e a distância até o soluto que define a zona de ocupação da água.</p></div>
+<div class="bench">
+  <section class="panel">
+    <h2>Nova análise</h2>
+    <form method="post" enctype="multipart/form-data">{% csrf_token %}{{ form.submission }}{{ form.submission.errors }}{{ form.non_field_errors }}
+      <div class="field">{{ form.source.label_tag }}{{ form.source }}{{ form.source.errors }}</div>
+      <div id="upload-fields">
+        <div class="field">{{ form.topology.label_tag }}{{ form.topology }}{{ form.topology.errors }}</div>
+        <div class="field">{{ form.trajectory.label_tag }}{{ form.trajectory }}{{ form.trajectory.errors }}</div>
+        <div class="field">{{ form.residue.label_tag }}{{ form.residue }}{{ form.residue.errors }}</div>
+        <p class="help">GRO até 512 KiB e XTC até 6 MiB, com a mesma ordem de átomos. Até 6.000 átomos, 1.000 quadros e 400 quadros analisados. A seleção por nome de resíduo aceita até 300 átomos. Águas SOL, WAT, TIP3 ou HOH com oxigênio OW, O ou OH2.</p>
+      </div>
+      <div class="pair">
+        <div class="field">{{ form.cutoff.label_tag }}{{ form.cutoff }}{{ form.cutoff.errors }}</div>
+        <div class="field">{{ form.stride.label_tag }}{{ form.stride }}{{ form.stride.errors }}</div>
+      </div>
+      <div class="field">{{ form.gap.label_tag }}{{ form.gap }}{{ form.gap.errors }}<small>Saídas breves podem contar como parte da mesma visita intermitente.</small></div>
+      <label class="check">{{ form.density }}{{ form.density.label }}</label>
+      <button class="primary" type="submit">Executar análise</button>
+    </form>
+  </section>
+  <aside>
+    <section class="panel sample"><h2>Trajetória de exemplo</h2>{% include "plate.html" %}
+      <p>São 900 moléculas de água em torno de um soluto de 14 átomos. O exemplo tem 200 quadros, separados por 0,5 ps, e usa dinâmica sintética de Langevin.</p>
+    </section>
+    <p class="retention">A estação processa uma análise por vez. Cada conta pode enviar até oito por dia. Os arquivos e resultados ficam disponíveis apenas para sua conta por sete dias.</p>
+  </aside>
+</div>
+<section class="history"><h2>Minhas análises</h2>
+  {% for run in history %}<a class="history-row" href="{% url 'detail' run.pk %}"><span><strong>{% if run.parameters.source == 'demo' %}Exemplo sintético{% else %}Trajetória enviada{% endif %}</strong> · {{ run.parameters.cutoff }} Å<br><small>{{ run.created|date:"d/m/Y H:i" }}</small></span><span>{% include "status.html" %} →</span></a>
+  {% empty %}<p>Suas análises aparecerão aqui depois do primeiro envio.</p>{% endfor %}
+</section>
+{% endblock %}

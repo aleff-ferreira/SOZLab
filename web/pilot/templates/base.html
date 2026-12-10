@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow"><meta name="color-scheme" content="dark">
+  <title>{% block title %}SOZLab{% endblock %} · AMAZONIA WORKS</title>
+  <link rel="icon" href="/sozlab/static/mark.svg">
+  <link rel="stylesheet" href="/sozlab/static/pilot.css">
+  <script defer src="/sozlab/static/pilot.js"></script>
+</head>
+<body>
+  <header class="top"><nav class="wrap">
+    <a class="brand" href="{% url 'home' %}"><img src="/sozlab/static/mark.svg" alt="" width="34" height="34">SOZLab</a>
+    <a class="studio" href="https://amazoniaworks.com/#work">AMAZONIA WORKS</a>
+    {% if user.is_authenticated %}<form class="account" method="post" action="{% url 'logout' %}">{% csrf_token %}<span>{{ user.username }}</span><button class="text" type="submit">Sair</button></form>{% endif %}
+  </nav></header>
+  <main class="wrap">{% block body %}{% endblock %}</main>
+  <footer class="wrap"><span>SOZLab · Amazonia Works</span><a href="https://github.com/aleff-ferreira/SOZLab" rel="noreferrer">Código e documentação ↗</a></footer>
+</body>
+</html>
