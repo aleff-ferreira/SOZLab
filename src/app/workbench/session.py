@@ -471,14 +471,13 @@ class Session(QtCore.QObject):
             import copy
 
             from engine.export import export_results
-            from engine.report import generate_report
 
             p = copy.deepcopy(project)
             p.outputs.output_dir = out_dir
-            progress(0, 2, "Writing data…")
-            export_results(result, p, allow_partial=not result.complete)
-            progress(1, 2, "Rendering report…")
-            return generate_report(result, p, command_line="SOZLab Workbench")
+            progress(0, 1, "Writing data and report…")
+            paths = export_results(result, p, allow_partial=not result.complete,
+                                   include_report=True, command_line="SOZLab Workbench")
+            return paths["report"]
 
         self._start_task("export_report", job)
 

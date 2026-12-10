@@ -23,6 +23,37 @@ def _run(system, tmp_path, **kw):
 
 
 class TestOccupancyAndEvents:
+    def test_irregular_absences_use_elapsed_time_for_residence_and_extraction(self, tmp_path):
+        from engine.extract import select_frames
+
+        times = np.array([0, 1, 2, 12, 22, 23], dtype=float)
+        present = np.array([[True], [True], [True], [False], [True], [True]])
+        system = syn.make_scripted_system(present, times=times, n_bulk=5, box=30.0)
+        result, _ = _run(system, tmp_path, analysis=AnalysisOptions(workers=1, gap_tolerance_time=2.0))
+        zone = result.soz_results["Z"]
+        assert zone.summary["residence"]["intermittent"]["n_visits"] == 2
+        # Frame 3 covers [7,17] ps. Two ps cannot bridge it, ten ps can.
+        assert select_frames(zone.per_frame, "n_solvent>=1", gap_tolerance_time=2).frame_indices == [0, 1, 2, 4, 5]
+        assert select_frames(zone.per_frame, "n_solvent>=1", gap_tolerance_time=10).frame_indices == list(range(6))
+        assert select_frames(zone.per_frame, "n_solvent<1", min_run_time=9).frame_indices == [3]
+        assert select_frames(zone.per_frame, "n_solvent<1", min_run_time=11).frame_indices == []
+
+    def test_saved_run_cli_and_report_integrity(self, tmp_path):
+        from cli.sozlab_cli import main
+        from engine.analysis import write_project_json
+
+        pres = np.ones((6, 1), dtype=bool)
+        gro, xtc = syn.make_scripted_system(pres, n_bulk=4).write(tmp_path, "test")
+        out = tmp_path / "export"
+        project = make_project(gro, xtc, out)
+        project_path = str(tmp_path / "project.json")
+        write_project_json(project, project_path)
+        assert main(["run", "--project", project_path, "--report"]) == 0
+        assert main(["verify", str(out)]) == 0
+        assert main(["extract", "--from-results", str(out), "--out", str(tmp_path / "frames")]) == 0
+        (out / "report" / "report.html").write_text("changed", encoding="utf-8")
+        assert verify_export(str(out)) == ["modified: report/report.html"]
+
     def test_scripted_occupancy_events_and_censoring(self, tmp_path):
         T = 16
         pres = np.zeros((T, 2), bool)
