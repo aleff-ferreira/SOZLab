@@ -14,7 +14,7 @@ class PilotBoundary:
             if int(raw) > limit:
                 return HttpResponse("O envio excede o limite do piloto.", status=413)
         response = self.get_response(request)
-        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Cache-Control"] = "private, no-store, no-transform"
         response.headers["X-Robots-Tag"] = "noindex, nofollow"
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; "

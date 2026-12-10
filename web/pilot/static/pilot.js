@@ -50,12 +50,18 @@ if (canvas) {
       else ctx.lineTo(x(row[1]), y(row[2]));
     });
     ctx.lineWidth = 1.8; ctx.strokeStyle = "#6ce3d1"; ctx.stroke();
+    if (series.length <= 40) {
+      ctx.fillStyle = "#6ce3d1";
+      for (const row of series) {
+        ctx.beginPath(); ctx.arc(x(row[1]), y(row[2]), 2.6, 0, Math.PI * 2); ctx.fill();
+      }
+    }
     const [frame, time, count] = series[Number(slider.value)];
     ctx.beginPath(); ctx.strokeStyle = "#e6b386"; ctx.lineWidth = 1;
     ctx.moveTo(x(time), top); ctx.lineTo(x(time), bottom); ctx.stroke();
     ctx.beginPath(); ctx.arc(x(time), y(count), 4, 0, Math.PI * 2);
     ctx.fillStyle = "#e6b386"; ctx.fill();
-    reading.value = "Quadro " + frame + " · " + format.format(time) + " ps · " + count + " moléculas";
+    reading.value = "Quadro " + frame + " · " + format.format(time) + " ps · " + count + (count === 1 ? " molécula" : " moléculas");
   }
   slider.addEventListener("input", draw);
   new ResizeObserver(draw).observe(canvas);

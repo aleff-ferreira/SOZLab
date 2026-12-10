@@ -7,7 +7,7 @@
 </div>
 {% if run.status == 'done' %}
   <section class="metrics" aria-label="Resumo da análise">
-    <div><h2>Ocupação média</h2><strong>{{ run.result.mean|floatformat:2 }}</strong><small>moléculas · EP {{ run.result.se|floatformat:2|default:"indisponível" }}</small></div>
+    <div><h2>Ocupação média</h2><strong>{{ run.result.mean|floatformat:2 }}</strong><small>moléculas · erro-padrão {{ run.result.se|floatformat:2|default:"indisponível" }}</small></div>
     <div><h2>Zona ocupada</h2><strong>{{ run.result.occupied_percent|floatformat:1 }}<em>%</em></strong><small>dos quadros analisados</small></div>
     <div><h2>Visita completa média</h2>{% if run.result.complete_visit != None %}<strong>{{ run.result.complete_visit|floatformat:2 }}<em>ps</em></strong>{% else %}<strong>—</strong>{% endif %}<small>exclui visitas cortadas pela janela</small></div>
   </section>
