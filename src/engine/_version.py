@@ -1,6 +1,6 @@
 """Single source of truth for the SOZLab version and algorithm revisions."""
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 #: Bump an entry when the *numerical definition* of that quantity changes. These are
 #: folded into cache keys and written to provenance so old cached results are never

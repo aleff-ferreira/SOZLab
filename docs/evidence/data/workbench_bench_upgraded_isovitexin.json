@@ -1,0 +1,53 @@
+{
+  "schema_version": "1.0",
+  "meta": {
+    "label": "upgraded",
+    "timestamp_utc": "2026-12-13T18:58:46Z",
+    "src_root": "src",
+    "sozlab_version": "2.2.0",
+    "git_commit": "bae692c",
+    "python": "3.12.3",
+    "cpu_count": 64
+  },
+  "dataset": {
+    "name": "isovitexin",
+    "topology": "isovitexin/production.gro",
+    "trajectory": "isovitexin/production.xtc",
+    "n_atoms": 83499,
+    "n_frames": 501,
+    "anchor": "protein and resid 1-10",
+    "cutoff_A": 3.5,
+    "stride_default_after_open": 1,
+    "stride_benchmarked": 1
+  },
+  "metrics": {
+    "t_summary_s": 0.6469,
+    "t_first_scene_s": 2.0364,
+    "t_first_series_s": 5.0845,
+    "cutoff_change_scene_s": 0.1251,
+    "cutoff_change_series_s": 0.8899,
+    "frame_scrub_median_s": 0.1344,
+    "frame_scrub_p95_s": 0.1582,
+    "run_total_s": 8.546,
+    "run_engine_s": 4.7666,
+    "run_mode": "serial",
+    "run_workers_used": 1,
+    "run_completion_ui_freeze_s": 0.0839,
+    "max_ui_freeze_ms": 624.19,
+    "stall_count_gt_50ms": 30,
+    "tables_tab_switch_s": 0.0337,
+    "tables_mode_switch_s": 0.0118,
+    "mid_run_cancel_s": 1.7575,
+    "cancelling_feedback_ms": 0.06,
+    "vm_rss_before_mb": 241.01,
+    "vm_rss_after_import_mb": 330.73,
+    "vm_rss_after_run_mb": 444.62,
+    "vm_hwm_mb": 451.28
+  },
+  "invariants": {
+    "no_silent_downsampling_on_open": true,
+    "cancel_stopped_cleanly": true,
+    "result_mean_n_solvent": 76.944112,
+    "result_frames_analysed": 501
+  }
+}

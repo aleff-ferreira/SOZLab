@@ -5,8 +5,8 @@ type: software
 authors:
   - family-names: "Ferreira Francisco"
     given-names: "Aleff"
-version: 2.1.0
-date-released: 2026-11-20
+version: 2.2.0
+date-released: 2026-12-13
 url: "https://github.com/aleff-ferreira/SOZLab"
 repository-code: "https://github.com/aleff-ferreira/SOZLab"
 license: MIT

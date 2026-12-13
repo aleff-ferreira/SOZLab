@@ -1,0 +1,53 @@
+{
+  "schema_version": "1.0",
+  "meta": {
+    "label": "upgraded",
+    "timestamp_utc": "2026-12-13T18:58:05Z",
+    "src_root": "src",
+    "sozlab_version": "2.2.0",
+    "git_commit": "bae692c",
+    "python": "3.12.3",
+    "cpu_count": 64
+  },
+  "dataset": {
+    "name": "demo",
+    "topology": "demo/demo.gro",
+    "trajectory": "demo/demo.xtc",
+    "n_atoms": 2714,
+    "n_frames": 200,
+    "anchor": "resname LIG",
+    "cutoff_A": 3.5,
+    "stride_default_after_open": 1,
+    "stride_benchmarked": 1
+  },
+  "metrics": {
+    "t_summary_s": 0.066,
+    "t_first_scene_s": 0.1412,
+    "t_first_series_s": 0.5318,
+    "cutoff_change_scene_s": 0.0604,
+    "cutoff_change_series_s": 0.3171,
+    "frame_scrub_median_s": 0.0606,
+    "frame_scrub_p95_s": 0.068,
+    "run_total_s": 0.8131,
+    "run_engine_s": 0.2511,
+    "run_mode": "serial",
+    "run_workers_used": 1,
+    "run_completion_ui_freeze_s": 0.066,
+    "max_ui_freeze_ms": 112.56,
+    "stall_count_gt_50ms": 5,
+    "tables_tab_switch_s": 0.0347,
+    "tables_mode_switch_s": 0.0105,
+    "mid_run_cancel_s": 0.1356,
+    "cancelling_feedback_ms": 0.09,
+    "vm_rss_before_mb": 240.89,
+    "vm_rss_after_import_mb": 246.99,
+    "vm_rss_after_run_mb": 261.39,
+    "vm_hwm_mb": 261.78
+  },
+  "invariants": {
+    "no_silent_downsampling_on_open": true,
+    "cancel_stopped_cleanly": true,
+    "result_mean_n_solvent": 12.705,
+    "result_frames_analysed": 200
+  }
+}
