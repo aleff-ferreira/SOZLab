@@ -1,6 +1,7 @@
 import csv
 import time
 from datetime import timedelta
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
@@ -14,7 +15,21 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_http_methods, require_POST, require_safe
 
 from .forms import RunForm
+from .i18n import (
+    DEFAULT_FALLBACK_LANG,
+    format_run_params,
+    get_copy,
+    normalize_lang,
+    set_language_cookie,
+    translate_run_error,
+)
 from .models import Attempts, Run
+
+
+def _strip_lang_query(target):
+    parts = urlsplit(target)
+    kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() != "lang"]
+    return urlunsplit(("", "", parts.path, urlencode(kept), ""))
 
 
 def admit_auth(request, register):
@@ -31,6 +46,19 @@ def admit_auth(request, register):
         entry.count += 1
         entry.save()
     return True
+
+
+@require_POST
+def set_language(request):
+    lang = normalize_lang(request.POST.get("lang")) or DEFAULT_FALLBACK_LANG
+    target = (request.POST.get("next") or "").strip()
+    if target.startswith("/sozlab/") and url_has_allowed_host_and_scheme(target, {request.get_host()}):
+        dest = _strip_lang_query(target)
+    else:
+        dest = "/sozlab/" if request.user.is_authenticated else "/sozlab/entrar/"
+    response = redirect(dest)
+    set_language_cookie(response, request, lang)
+    return response
 
 
 @require_http_methods(["GET", "HEAD", "POST"])
@@ -67,7 +95,9 @@ def owned(request):
 @login_required
 @require_http_methods(["GET", "HEAD", "POST"])
 def home(request):
-    form = RunForm(request.POST, request.FILES) if request.method == "POST" else RunForm()
+    lang = getattr(request, "aw_lang", "pt-BR")
+    copy = get_copy(lang)
+    form = RunForm(request.POST, request.FILES, lang=lang) if request.method == "POST" else RunForm(lang=lang)
     status = 200
     if request.method == "POST" and form.is_valid():
         data = form.cleaned_data
@@ -81,11 +111,11 @@ def home(request):
                 return redirect("detail", pk=previous.pk)
             active = Run.objects.filter(status__in=["queued", "running"])
             if active.filter(owner=request.user).exists():
-                form.add_error(None, "Aguarde a conclusão da sua análise em andamento.")
+                form.add_error(None, copy["err_active_run"])
                 status = 409
             elif (active.count() >= 12 or Run.objects.filter(created__gte=timezone.now()-timedelta(days=7)).count() >= 200
                   or owned(request).filter(created__gte=timezone.now()-timedelta(days=1)).count() >= 8):
-                form.add_error(None, "O limite de análises do piloto foi atingido. Tente novamente mais tarde.")
+                form.add_error(None, copy["err_quota"])
                 status = 429
             else:
                 run = Run.objects.create(owner=request.user, submission=data["submission"], parameters=params,
@@ -101,8 +131,14 @@ def home(request):
 @login_required
 @require_safe
 def detail(request, pk):
+    lang = getattr(request, "aw_lang", "pt-BR")
     run = get_object_or_404(owned(request).defer("archive", "topology", "trajectory"), pk=pk)
-    return render(request, "detail.html", {"run": run})
+    context = {
+        "run": run,
+        "run_params_line": format_run_params(run.parameters or {}, lang),
+        "run_error_text": translate_run_error(run.error, lang),
+    }
+    return render(request, "detail.html", context)
 
 
 @login_required

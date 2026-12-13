@@ -10,13 +10,25 @@ body { margin: 0; }
 [hidden] { display: none !important; }
 .wrap { max-width: 1140px; width: calc(100% - 72px); margin-inline: auto; }
 .top { border-bottom: 1px solid var(--line); }
-nav { min-height: 68px; display: flex; align-items: center; gap: 20px; }
+nav { min-height: 68px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding-block: 8px; }
 a { color: var(--aqua); text-underline-offset: .24em; }
 a:hover { color: #b5fff1; }
 .brand, .studio { text-decoration: none; }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-size: 1.45rem; font-weight: 650; color: var(--ink); letter-spacing: -.045em; }
 .studio { color: var(--muted); border-left: 1px solid var(--line); padding-left: 20px; font-size: .69rem; letter-spacing: .15em; font-weight: 650; }
-.account { margin-left: auto; display: flex; gap: 14px; align-items: center; font-size: .85rem; min-width: 0; }
+.lang-switch { margin-left: auto; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.lang-switch button {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid var(--line); border-radius: 5px;
+  background: transparent; color: var(--muted);
+  padding: 5px 9px; font-size: .78rem; font-weight: 550; line-height: 1.2;
+  cursor: pointer; white-space: nowrap;
+}
+.lang-switch button:hover { color: var(--ink); border-color: var(--aqua); }
+.lang-switch button[aria-pressed="true"] {
+  background: var(--aqua); border-color: var(--aqua); color: #09221f; font-weight: 650;
+}
+.account { display: flex; gap: 14px; align-items: center; font-size: .85rem; min-width: 0; }
 .account span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 14em; }
 .text { border: 0; background: none; padding: 8px 0; font: inherit; color: var(--aqua); cursor: pointer; }
 main { min-height: 72vh; }
@@ -86,6 +98,7 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12
   .access, .bench, .result-foot { grid-template-columns: minmax(0, 1fr); gap: 22px; }
   .intro .plate { display: none; }
   .account span { max-width: 7em; }
+  .lang-switch { margin-left: 0; }
   nav { gap: 10px; }
   .studio { padding-left: 10px; font-size: .6rem; }
   .metrics { grid-template-columns: 1fr; }

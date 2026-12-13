@@ -24,6 +24,7 @@ TEMPLATES = [{
     "DIRS": [BASE / "templates"],
     "OPTIONS": {"context_processors": [
         "django.template.context_processors.request", "django.contrib.auth.context_processors.auth",
+        "pilot.i18n.i18n_context",
     ]},
 }]
 STATIC_ROOT = BASE / "static"
@@ -39,6 +40,7 @@ AUTH_PASSWORD_VALIDATORS = [
 ]
 LOGIN_URL = "/sozlab/entrar/"
 LANGUAGE_CODE = "pt-br"
+USE_I18N = True
 TIME_ZONE = "America/Porto_Velho"
 USE_TZ = True
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"

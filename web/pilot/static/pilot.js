@@ -19,7 +19,8 @@ if (canvas) {
   const series = JSON.parse(document.querySelector("#samples").textContent);
   const slider = document.querySelector("#frame");
   const reading = document.querySelector("#reading");
-  const format = new Intl.NumberFormat("pt-BR", {maximumFractionDigits: 3});
+  const lang = document.documentElement.lang === "en-GB" ? "en-GB" : "pt-BR";
+  const format = new Intl.NumberFormat(lang, {maximumFractionDigits: 3});
   slider.max = series.length - 1;
   document.querySelector("#inspect").hidden = false;
 
@@ -61,7 +62,9 @@ if (canvas) {
     ctx.moveTo(x(time), top); ctx.lineTo(x(time), bottom); ctx.stroke();
     ctx.beginPath(); ctx.arc(x(time), y(count), 4, 0, Math.PI * 2);
     ctx.fillStyle = "#e6b386"; ctx.fill();
-    reading.value = "Quadro " + frame + " · " + format.format(time) + " ps · " + count + (count === 1 ? " molécula" : " moléculas");
+    reading.value = lang === "en-GB"
+      ? "Frame " + frame + " · " + format.format(time) + " ps · " + count + (count === 1 ? " molecule" : " molecules")
+      : "Quadro " + frame + " · " + format.format(time) + " ps · " + count + (count === 1 ? " molécula" : " moléculas");
   }
   slider.addEventListener("input", draw);
   new ResizeObserver(draw).observe(canvas);

@@ -1,32 +1,32 @@
 {% extends "base.html" %}
-{% block title %}Resultado · SOZLab{% endblock %}
+{% block title %}{{ i18n.detail_title }} · SOZLab{% endblock %}
 {% block body %}
-<div class="heading"><a href="{% url 'home' %}">← Bancada</a>
-  <h1>{% if run.parameters.source == 'demo' %}Exemplo sintético{% else %}Trajetória enviada{% endif %}</h1>
-  <p>{{ run.parameters.residue }} · raio de {{ run.parameters.cutoff }} Å · passo de {{ run.parameters.stride }} quadro{{ run.parameters.stride|pluralize:"s" }} · ausência tolerada de {{ run.parameters.gap }} ps</p>
+<div class="heading"><a href="{% url 'home' %}">{{ i18n.detail_back }}</a>
+  <h1>{% if run.parameters.source == 'demo' %}{{ i18n.source_demo_title }}{% else %}{{ i18n.source_upload_title }}{% endif %}</h1>
+  <p>{{ run_params_line }}</p>
 </div>
 {% if run.status == 'done' %}
-  <section class="metrics" aria-label="Resumo da análise">
-    <div><h2>Ocupação média</h2><strong>{{ run.result.mean|floatformat:2 }}</strong><small>moléculas · erro-padrão {{ run.result.se|floatformat:2|default:"indisponível" }}</small></div>
-    <div><h2>Zona ocupada</h2><strong>{{ run.result.occupied_percent|floatformat:1 }}<em>%</em></strong><small>dos quadros analisados</small></div>
-    <div><h2>Visita completa média</h2>{% if run.result.complete_visit != None %}<strong>{{ run.result.complete_visit|floatformat:2 }}<em>ps</em></strong>{% else %}<strong>—</strong>{% endif %}<small>exclui visitas cortadas pela janela</small></div>
+  <section class="metrics" aria-label="{{ i18n.detail_metrics_aria }}">
+    <div><h2>{{ i18n.detail_mean_h2 }}</h2><strong>{{ run.result.mean|floatformat:2 }}</strong><small>{{ i18n.detail_mean_sub_prefix }} {{ run.result.se|floatformat:2|default:i18n.detail_se_unavailable }}</small></div>
+    <div><h2>{{ i18n.detail_occupied_h2 }}</h2><strong>{{ run.result.occupied_percent|floatformat:1 }}<em>%</em></strong><small>{{ i18n.detail_occupied_sub }}</small></div>
+    <div><h2>{{ i18n.detail_visit_h2 }}</h2>{% if run.result.complete_visit != None %}<strong>{{ run.result.complete_visit|floatformat:2 }}<em>ps</em></strong>{% else %}<strong>—</strong>{% endif %}<small>{{ i18n.detail_visit_sub }}</small></div>
   </section>
   <section class="panel chart">
-    <div class="row"><h2>Água na zona</h2><span>{{ run.result.frames }} quadros</span></div>
-    <p>Moléculas de água por tempo de trajetória (ps)</p>
-    <canvas id="occupancy" role="img" aria-label="Ocupação da zona por tempo. Use o seletor de quadro ou baixe o CSV para consultar os valores."></canvas>
+    <div class="row"><h2>{{ i18n.detail_chart_h2 }}</h2><span>{{ run.result.frames }} {{ i18n.detail_frames_unit }}</span></div>
+    <p>{{ i18n.detail_chart_sub }}</p>
+    <canvas id="occupancy" role="img" aria-label="{{ i18n.detail_canvas_aria }}"></canvas>
     {{ run.result.series|json_script:"samples" }}
-    <div id="inspect" hidden><label for="frame">Inspecionar quadro</label><input id="frame" type="range" min="0" value="0" step="1"><output for="frame" id="reading"></output></div>
-    <noscript><p>O CSV contém a série completa para consulta.</p></noscript>
+    <div id="inspect" hidden><label for="frame">{{ i18n.detail_inspect_label }}</label><input id="frame" type="range" min="0" value="0" step="1"><output for="frame" id="reading"></output></div>
+    <noscript><p>{{ i18n.detail_noscript }}</p></noscript>
   </section>
-  <div class="result-foot"><div><h2>Arquivos da análise</h2><p>O pacote reúne a trajetória, o projeto, o relatório, as tabelas{% if run.parameters.density %}, o mapa OpenDX{% endif %} e o manifesto de integridade.</p>
-  <div class="actions"><a class="primary" href="{% url 'download' run.pk 'zip' %}">Baixar pacote ZIP</a><a href="{% url 'download' run.pk 'csv' %}">Baixar série CSV</a></div></div>
-  <details><summary>Notas de confiança do SOZLab ({{ run.result.trust|length }})</summary>
-    {% for item in run.result.trust %}<p lang="en">{{ item.message }}</p>{% empty %}<p>O motor não registrou ressalvas para esta análise.</p>{% endfor %}
+  <div class="result-foot"><div><h2>{{ i18n.detail_files_h2 }}</h2><p>{{ i18n.detail_files_body_base }}{% if run.parameters.density %}{{ i18n.detail_files_body_density }}{% endif %}{{ i18n.detail_files_body_end }}</p>
+  <div class="actions"><a class="primary" href="{% url 'download' run.pk 'zip' %}">{{ i18n.detail_dl_zip }}</a><a href="{% url 'download' run.pk 'csv' %}">{{ i18n.detail_dl_csv }}</a></div></div>
+  <details><summary>{{ i18n.detail_trust_summary }} ({{ run.result.trust|length }})</summary>
+    {% for item in run.result.trust %}<p lang="en">{{ item.message }}</p>{% empty %}<p>{{ i18n.detail_trust_empty }}</p>{% endfor %}
   </details></div>
 {% elif run.status == 'failed' %}
-  <section class="panel state"><h2>Falha na análise</h2><p>{{ run.error }}</p><a href="{% url 'home' %}">Voltar à bancada</a></section>
+  <section class="panel state"><h2>{{ i18n.detail_failed_h2 }}</h2><p>{{ run_error_text }}</p><a href="{% url 'home' %}">{{ i18n.detail_back_bench }}</a></section>
 {% else %}
-  <section class="panel state" data-pending><h2>{% include "status.html" %}</h2><p>A estação da AMAZONIA WORKS processa sua trajetória. Esta página será atualizada automaticamente.</p><a href="">Atualizar agora</a></section>
+  <section class="panel state" data-pending><h2>{% include "status.html" %}</h2><p>{{ i18n.detail_pending_body }}</p><a href="">{{ i18n.detail_refresh }}</a></section>
 {% endif %}
 {% endblock %}

@@ -1,1 +1,1 @@
-{% if run.status == "done" %}Concluída{% elif run.status == "queued" %}Na fila{% elif run.status == "running" %}Em processamento{% else %}Falhou{% endif %}
+{% if run.status == "done" %}{{ i18n.status_done }}{% elif run.status == "queued" %}{{ i18n.status_queued }}{% elif run.status == "running" %}{{ i18n.status_running }}{% else %}{{ i18n.status_failed }}{% endif %}
