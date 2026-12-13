@@ -178,7 +178,9 @@ def kabsch_fit(
 def rotation_angle_deg(rot: np.ndarray) -> float:
     """Rotation angle of a proper rotation matrix, in degrees."""
     cos = (np.trace(rot) - 1.0) / 2.0
-    return float(np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))))
+    # The skew part preserves small angles where acos(trace) loses precision.
+    skew = [rot[2, 1] - rot[1, 2], rot[0, 2] - rot[2, 0], rot[1, 0] - rot[0, 1]]
+    return float(np.degrees(np.arctan2(0.5 * np.linalg.norm(skew), cos)))
 
 
 def min_distance(a: np.ndarray, b: np.ndarray, box: Optional[Box]) -> float:

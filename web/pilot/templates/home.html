@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}{{ i18n.home_title }} · SOZLab{% endblock %}
+{% block body %}
+<div class="heading"><h1>{{ i18n.home_h1 }}</h1><p>{{ i18n.home_lead }}</p></div>
+<div class="bench">
+  <section class="panel">
+    <h2>{{ i18n.home_new }}</h2>
+    <form method="post" enctype="multipart/form-data">{% csrf_token %}{{ form.submission }}{{ form.submission.errors }}{{ form.non_field_errors }}
+      <div class="field">{{ form.source.label_tag }}{{ form.source }}{{ form.source.errors }}</div>
+      <div id="upload-fields">
+        <div class="field">{{ form.topology.label_tag }}{{ form.topology }}{{ form.topology.errors }}</div>
+        <div class="field">{{ form.trajectory.label_tag }}{{ form.trajectory }}{{ form.trajectory.errors }}</div>
+        <div class="field">{{ form.residue.label_tag }}{{ form.residue }}{{ form.residue.errors }}</div>
+        <p class="help">{{ i18n.home_upload_help }}</p>
+      </div>
+      <div class="pair">
+        <div class="field">{{ form.cutoff.label_tag }}{{ form.cutoff }}{{ form.cutoff.errors }}</div>
+        <div class="field">{{ form.stride.label_tag }}{{ form.stride }}{{ form.stride.errors }}</div>
+      </div>
+      <div class="field">{{ form.gap.label_tag }}{{ form.gap }}{{ form.gap.errors }}<small>{{ i18n.home_gap_help }}</small></div>
+      <label class="check">{{ form.density }}{{ form.density.label }}</label>
+      <button class="primary" type="submit">{{ i18n.home_submit }}</button>
+    </form>
+  </section>
+  <aside>
+    <section class="panel sample"><h2>{{ i18n.home_sample_h2 }}</h2>{% include "plate.html" %}
+      <p>{{ i18n.home_sample_body }}</p>
+    </section>
+    <p class="retention">{{ i18n.home_retention }}</p>
+  </aside>
+</div>
+<section class="history"><h2>{{ i18n.home_history_h2 }}</h2>
+  {% for run in history %}<a class="history-row" href="{% url 'detail' run.pk %}"><span><strong>{% if run.parameters.source == 'demo' %}{{ i18n.source_demo_title }}{% else %}{{ i18n.source_upload_title }}{% endif %}</strong> · {{ run.parameters.cutoff }} Å<br><small>{{ run.created|date:"d/m/Y H:i" }}</small></span><span>{% include "status.html" %} →</span></a>
+  {% empty %}<p>{{ i18n.home_history_empty }}</p>{% endfor %}
+</section>
+{% endblock %}

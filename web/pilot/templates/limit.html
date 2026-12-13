@@ -1,0 +1,3 @@
+{% extends "base.html" %}
+{% block title %}{{ i18n.limit_title }} · SOZLab{% endblock %}
+{% block body %}<section class="heading"><h1>{{ i18n.limit_h1 }}</h1><p>{{ i18n.limit_body }}</p><a href="{% url 'login' %}">{{ i18n.limit_back }}</a></section>{% endblock %}

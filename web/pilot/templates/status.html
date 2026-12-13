@@ -1,0 +1,1 @@
+{% if run.status == "done" %}{{ i18n.status_done }}{% elif run.status == "queued" %}{{ i18n.status_queued }}{% elif run.status == "running" %}{{ i18n.status_running }}{% else %}{{ i18n.status_failed }}{% endif %}

@@ -46,10 +46,25 @@ def _write_dataframe(df: pd.DataFrame, path_csv: str, write_parquet: bool) -> No
         _atomic_replace(temp_parquet, parquet_path)
 
 
+_ISOLATED_SUBDIRS = ("partial", "extracted")
+
+
+def _manifest_exclude_dirs(output_dir: str) -> tuple[str, ...]:
+    name = os.path.basename(os.path.abspath(output_dir))
+    if name == "partial":
+        return ("extracted",)
+    if name == "extracted":
+        return ()
+    return _ISOLATED_SUBDIRS
+
+
 def export_results(
     result: AnalysisResult,
     project: ProjectConfig,
     allow_partial: bool = False,
+    *,
+    include_report: bool = False,
+    command_line: Optional[str] = None,
 ) -> Dict[str, str]:
     """Write all outputs; returns ``{"output_dir": ..., "manifest": ...}``."""
     complete = getattr(result, "complete", True)
@@ -114,13 +129,17 @@ def export_results(
     with open(os.path.join(output_dir, "DATA_DICTIONARY.md"), "w", encoding="utf-8", newline="\n") as handle:
         handle.write(data_dictionary_markdown(__version__, SCHEMA_VERSION))
 
-    manifest = output_manifest(output_dir)
+    paths = {"output_dir": output_dir, "manifest": os.path.join(output_dir, "manifest.json")}
+    if include_report:
+        from engine.report import generate_report
+        paths["report"] = generate_report(result, project, command_line=command_line)
+    manifest = output_manifest(output_dir, exclude_dirs=_manifest_exclude_dirs(output_dir))
     manifest["run_id"] = provenance.get("run_id")
     stale = _stale_entries(output_dir, set(result.soz_results), set(result.density_results))
     if stale:
         manifest["not_part_of_this_run"] = stale
     write_json_atomic(os.path.join(output_dir, "manifest.json"), manifest)
-    return {"output_dir": output_dir, "manifest": os.path.join(output_dir, "manifest.json")}
+    return paths
 
 
 def _stale_entries(output_dir: str, soz_names: set, density_names: set) -> List[str]:
@@ -141,7 +160,7 @@ def verify_export(output_dir: str) -> List[str]:
     """Return differences between ``manifest.json`` and the files now on disk (empty = intact)."""
     with open(os.path.join(output_dir, "manifest.json"), "r", encoding="utf-8") as handle:
         recorded = json.load(handle)["files"]
-    current = output_manifest(output_dir)["files"]
+    current = output_manifest(output_dir, exclude_dirs=_manifest_exclude_dirs(output_dir))["files"]
     problems: List[str] = []
     for rel, info in recorded.items():
         now = current.get(rel)
@@ -149,4 +168,5 @@ def verify_export(output_dir: str) -> List[str]:
             problems.append(f"missing: {rel}")
         elif now["sha256"] != info["sha256"]:
             problems.append(f"modified: {rel}")
+    problems.extend(f"unlisted: {rel}" for rel in sorted(current.keys() - recorded.keys()))
     return problems

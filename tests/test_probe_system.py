@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 
 import pytest
@@ -183,7 +184,7 @@ def test_probe_com_position():
 
 
 def test_gmx_mpi_crosscheck_distance(tmp_path):
-    gmx_bin = "/usr/local/gromacs20253/bin/gmx_mpi"
+    gmx_bin = shutil.which("gmx_mpi") or shutil.which("gmx") or "/usr/local/gromacs20253/bin/gmx_mpi"
     if not os.path.exists(gmx_bin):
         pytest.skip("gmx_mpi not available")
     try:

@@ -5,7 +5,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-35E0C8"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-7AA7FF">
-  <img alt="version 2.1.0" src="https://img.shields.io/badge/version-2.1.0-FF8A5B">
+  <img alt="version 2.2.0" src="https://img.shields.io/badge/version-2.2.0-FF8A5B">
   <img alt="engine: MDAnalysis" src="https://img.shields.io/badge/engine-MDAnalysis%202.9-A8B9D1">
 </p>
 
@@ -27,6 +27,8 @@ around my protein? And: *would the answer change if I had saved frames less ofte
   trajectory that changed since the analysis. The GUI and the CLI give identical results, down to the per-frame solvent identities.
 
 ## Try it in two minutes
+
+The [AMAZONIA WORKS pilot](https://sozlab.amazoniaworks.com/sozlab/) runs SOZLab on a research workstation. Create a tester account to run the built-in example or upload a small GRO/XTC pair, inspect the occupancy trace and download the report and data. See the [pilot guide](web/README.md) for limits and retention.
 
 ```bash
 pip install -e .
@@ -60,6 +62,18 @@ Every figure below is measured by a script in [`bench/`](bench/README.md); the f
 - **Honest about what it cannot do**: on TIP3P water around Na⁺ the continuous residence time rises from 12 ps to 23 ps as the sampling interval grows from
   0.02 to 1.28 ps. SOZLab measures that dependence for you instead of hiding it; its experimental extrapolation to zero interval is labelled *indicative only*
   because it failed on real data.
+
+<details>
+<summary><b>What is new in 2.2</b></summary>
+
+- **Live run telemetry & result lifecycle**: throttled (~150 ms) live frame rate, ETA, and running occupancy updates during analysis, with explicit `empty` / `preview` / `running` / `complete` / `partial_cancelled` / `stale` session states.
+- **Navigation clarity & shortcuts**: prerequisite-gated `Stepper` guidance, `Ctrl+K` quick action/parameter jumper, `Ctrl+1..5` step shortcuts, guarded `Space` run shortcut, and synchronized `ZoneCard` cutoff slider.
+- **Staleness honesty, HUD & recovery**: 3D subsampling HUD badges, `STALE` banners and export confirmation gate when parameters diverge, immediate `< 0.1 ms` `"Cancelling…"` feedback with prior-result restore or explicit partial keep, and structured import/export verification.
+- **Faster preview, tables & bounded workers**: single-pass import/scene-first preview (6.1× faster first 3D scene on 83k atoms), deferred vectorized `Tables` tab (96–99% lower completion UI freeze; up to 605× faster mode switching), bounded worker pool, and zero silent downsampling (`stride = 1` preserved on open).
+- **Workstation pilot localisation**: bilingual `pt-BR` / `en-GB` interface in `web/pilot/`.
+
+See [docs/evidence/workbench_interaction_bench.md](docs/evidence/workbench_interaction_bench.md) for the measured benchmark report and [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
+</details>
 
 <details>
 <summary><b>What is new in 2.1</b></summary>
@@ -104,8 +118,7 @@ pip install -e ".[test]"    # + pytest, pytest-qt
 pip install -e ".[parquet]" # optional Parquet tables
 ```
 
-Python 3.10+. Developed and tested on Windows 11 with Python 3.12; the engine and CLI have no platform-specific code (Linux and macOS were not run
-for this release). A conda environment is provided in `environment.yml`. The 3D view is a software renderer: no OpenGL, no GPU, no browser engine.
+Python 3.10+. Verified on Linux (`x86_64`) with Python 3.12 for 2.2.0; v2.1.0 was developed and tested on Windows 11 with Python 3.12, and the engine and CLI have no platform-specific code (macOS was not run for this release). A conda environment is provided in `environment.yml`. The 3D view is a software renderer: no OpenGL, no GPU, no browser engine.
 
 ## Documentation
 
@@ -122,7 +135,7 @@ for this release). A conda environment is provided in `environment.yml`. The 3D 
 If you use SOZLab in academic work, please cite (see also `CITATION.cff`):
 
 **Ferreira Francisco, A.** *SOZLab: GUI and CLI for solvent occupancy zone analysis of molecular dynamics trajectories.*
-Version 2.1.0. https://github.com/aleff-ferreira/SOZLab
+Version 2.2.0. https://github.com/aleff-ferreira/SOZLab
 
 ## License
 

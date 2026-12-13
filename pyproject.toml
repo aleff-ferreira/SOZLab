@@ -46,6 +46,7 @@ package-dir = {"app" = "src/app", "engine" = "src/engine", "cli" = "cli"}
 version = {attr = "engine._version.__version__"}
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 addopts = "-q -m \"not slow\""
 markers = [
   "unit: fast unit tests",

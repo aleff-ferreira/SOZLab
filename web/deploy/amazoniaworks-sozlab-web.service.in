@@ -1,0 +1,22 @@
+[Unit]
+Description=SOZLab registered-user pilot
+After=network.target
+
+[Service]
+WorkingDirectory=@CHECKOUT@/web
+EnvironmentFile=%h/.config/amazoniaworks-sozlab/pilot.env
+ExecStart=@CHECKOUT@/venv/bin/gunicorn --bind 127.0.0.1:19462 --workers 2 --timeout 35 --limit-request-line 4094 --no-control-socket pilot.wsgi:application
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=@CHECKOUT@
+BindPaths=%h/.local/state/amazoniaworks-sozlab
+RestrictAddressFamilies=AF_UNIX AF_INET
+MemoryMax=512M
+
+[Install]
+WantedBy=default.target

@@ -213,6 +213,12 @@ def arrays_sha256(arrays: Dict[str, np.ndarray]) -> str:
 
 # ---------------------------------------------------------------------------------------- worker
 _UNIVERSES: Dict[str, mda.Universe] = {}
+_DENSITY_CANCEL = None
+
+
+def _init_density_worker(cancel_event=None) -> None:
+    global _DENSITY_CANCEL
+    _DENSITY_CANCEL = cancel_event
 
 
 def _universe_for(inputs: dict) -> mda.Universe:
@@ -230,6 +236,7 @@ def accumulate_frames(
     job: DensityJob,
     items: Sequence[Tuple[int, int, int]],
     universe: Optional[mda.Universe] = None,
+    cancel: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, object]:
     """Bin ``items = [(sample, frame, block), ...]``; returns count grids and per-frame QC."""
     u = universe if universe is not None else _universe_for(job.inputs)
@@ -239,6 +246,8 @@ def accumulate_frames(
     counts = np.zeros((job.n_blocks, n_vox), dtype=np.int64)
     rows = []
     for sample, frame, block in items:
+        if (cancel is not None and cancel()) or (_DENSITY_CANCEL is not None and _DENSITY_CANCEL.is_set()):
+            raise InterruptedError("Density map accumulation was cancelled")
         ts = u.trajectory[frame]
         pos = ts.positions
         box = box_from_dimensions(ts.dimensions)
@@ -445,9 +454,11 @@ def run_solute_density(
     counts = np.zeros((n_blocks, n_vox), dtype=np.int64)
     qc_rows: List[np.ndarray] = []
     # time one chunk serially to decide whether processes are worth starting
+    if cancel and cancel():
+        raise InterruptedError(f"Density map '{cfg.name}' was cancelled")
     probe = items[: min(len(items), 8)]
     t_probe = time.perf_counter()
-    first = accumulate_frames(job, probe, universe)
+    first = accumulate_frames(job, probe, universe, cancel=cancel)
     per_frame = (time.perf_counter() - t_probe) / max(len(probe), 1)
     counts += first["counts"]
     qc_rows.append(first["rows"])
@@ -456,25 +467,51 @@ def run_solute_density(
     done = len(probe)
     cancelled = False
     mode = "serial"
-    chunk = 48
+    chunk = 16
     if workers > 1 and est_serial >= parallel_min_seconds and len(rest) >= 2 * chunk:
         mode = "parallel"
         chunks = [rest[i:i + chunk] for i in range(0, len(rest), chunk)]
         ctx = multiprocessing.get_context("spawn")
-        with cf.ProcessPoolExecutor(max_workers=min(workers, len(chunks)), mp_context=ctx) as pool:
-            futs = [pool.submit(_density_chunk, job, c) for c in chunks]
+        cancel_event = ctx.Event()
+        with cf.ProcessPoolExecutor(
+            max_workers=min(workers, len(chunks)),
+            mp_context=ctx,
+            initializer=_init_density_worker,
+            initargs=(cancel_event,),
+        ) as pool:
+            futs = {pool.submit(_density_chunk, job, c): i for i, c in enumerate(chunks)}
+            pending_futs = set(futs.keys())
             results: Dict[int, Dict[str, object]] = {}
-            index = {f: i for i, f in enumerate(futs)}
-            for fut in cf.as_completed(futs):
-                results[index[fut]] = fut.result()
-                done += len(chunks[index[fut]])
-                if progress:
-                    progress(done, len(items))
+            while pending_futs:
                 if cancel and cancel():
                     cancelled = True
-                    for f in futs:
+                    cancel_event.set()
+                    for f in list(pending_futs):
                         f.cancel()
                     break
+                done_futs, pending_futs = cf.wait(pending_futs, timeout=0.05, return_when=cf.FIRST_COMPLETED)
+                if not done_futs:
+                    continue
+                for fut in done_futs:
+                    try:
+                        res_part = fut.result()
+                    except InterruptedError:
+                        cancelled = True
+                        cancel_event.set()
+                        break
+                    idx = futs[fut]
+                    results[idx] = res_part
+                    done += len(chunks[idx])
+                    if progress:
+                        progress(done, len(items))
+                if cancelled or (cancel and cancel()):
+                    cancelled = True
+                    cancel_event.set()
+                    for f in list(pending_futs):
+                        f.cancel()
+                    break
+            if cancelled:
+                pool.shutdown(wait=True, cancel_futures=True)
         for i in range(len(chunks)):
             if i not in results:
                 break
@@ -485,7 +522,11 @@ def run_solute_density(
             if cancel and cancel():
                 cancelled = True
                 break
-            part = accumulate_frames(job, rest[i:i + chunk], universe)
+            try:
+                part = accumulate_frames(job, rest[i:i + chunk], universe, cancel=cancel)
+            except InterruptedError:
+                cancelled = True
+                break
             counts += part["counts"]
             qc_rows.append(part["rows"])
             done += len(rest[i:i + chunk])
@@ -558,8 +599,9 @@ def run_solute_density(
         )
 
     slices = _default_slices(density)
-    out_dir = os.path.join(output_dir, f"density_map_{cfg.name}")
-    os.makedirs(out_dir, exist_ok=True)
+    if output_dir:
+        out_dir = os.path.join(output_dir, f"density_map_{cfg.name}")
+        os.makedirs(out_dir, exist_ok=True)
 
     metadata: Dict[str, object] = {
         "engine": "solute",

@@ -77,6 +77,8 @@ class ImportCard(Card):
     def __init__(self, session: Session, parent=None):
         super().__init__("1 · Import", "folder", "", parent=parent)
         self.session = session
+        self._large_traj_dismissed = False
+        self._large_traj_issue: Optional[Issue] = None
         self.stack = QtWidgets.QStackedWidget()
         self.drop = DropZone()
         self.drop.filesDropped.connect(self.filesChosen)
@@ -99,6 +101,29 @@ class ImportCard(Card):
         sl.addWidget(self.time_chip, 0, Qt.AlignmentFlag.AlignLeft)
         self.notes = make_label("", "muted", word_wrap=True)
         sl.addWidget(self.notes)
+        self.large_traj_box = QtWidgets.QFrame()
+        self.large_traj_box.setObjectName("Plate")
+        ltl = QtWidgets.QVBoxLayout(self.large_traj_box)
+        ltl.setContentsMargins(10, 8, 10, 8)
+        ltl.setSpacing(6)
+        self.large_traj_label = make_label("", "caption", word_wrap=True)
+        ltl.addWidget(self.large_traj_label)
+        lt_btn_host = QtWidgets.QWidget()
+        lt_btn_flow = FlowLayout(lt_btn_host, 0, 6, 4)
+        self.large_traj_apply_btn = QtWidgets.QPushButton("Use stride")
+        self.large_traj_apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.large_traj_apply_btn.setToolTip("Switch to the suggested stride for faster sampling")
+        self.large_traj_apply_btn.clicked.connect(self._apply_large_traj)
+        self.large_traj_keep_btn = QtWidgets.QPushButton("Keep stride = 1")
+        set_prop(self.large_traj_keep_btn, "variant", "ghost")
+        self.large_traj_keep_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.large_traj_keep_btn.setToolTip("Analyse every frame with stride = 1 (no downsampling)")
+        self.large_traj_keep_btn.clicked.connect(self._keep_stride_one)
+        lt_btn_flow.addWidget(self.large_traj_apply_btn)
+        lt_btn_flow.addWidget(self.large_traj_keep_btn)
+        ltl.addWidget(lt_btn_host)
+        self.large_traj_box.hide()
+        sl.addWidget(self.large_traj_box)
         change = QtWidgets.QPushButton("Change files…")
         set_prop(change, "variant", "ghost")
         change.clicked.connect(self.browse)
@@ -107,13 +132,20 @@ class ImportCard(Card):
         # 2 loading
         self.loading = QtWidgets.QWidget()
         ll = QtWidgets.QVBoxLayout(self.loading)
-        ll.setContentsMargins(0, 18, 0, 18)
-        self.loading_label = make_label("Reading the files…", "muted")
+        ll.setContentsMargins(0, 14, 0, 14)
+        ll.setSpacing(8)
+        self.loading_label = make_label("Reading the files…", "muted", word_wrap=True)
         self.loading_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ll.addWidget(self.loading_label)
-        bar = QtWidgets.QProgressBar()
-        bar.setRange(0, 0)
-        ll.addWidget(bar)
+        self.loading_bar = QtWidgets.QProgressBar()
+        self.loading_bar.setRange(0, 0)
+        ll.addWidget(self.loading_bar)
+        self.cancel_load_btn = QtWidgets.QPushButton("Cancel")
+        set_prop(self.cancel_load_btn, "variant", "danger")
+        self.cancel_load_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cancel_load_btn.setToolTip("Cancel loading these files")
+        self.cancel_load_btn.clicked.connect(lambda *_: self.session.cancel_load())
+        ll.addWidget(self.cancel_load_btn, 0, Qt.AlignmentFlag.AlignCenter)
         self.stack.addWidget(self.loading)  # 2
         # 3 error
         self.error = QtWidgets.QWidget()
@@ -121,15 +153,37 @@ class ImportCard(Card):
         el.setContentsMargins(0, 8, 0, 8)
         self.error_text = make_label("", "error", word_wrap=True, selectable=True)
         el.addWidget(self.error_text)
-        el.addWidget(make_label("Check that the topology and trajectory describe the same atoms (same number of atoms).", "muted", word_wrap=True))
+        self.error_hint = make_label("", "muted", word_wrap=True)
+        el.addWidget(self.error_hint)
         retry = QtWidgets.QPushButton("Choose other files…")
         retry.clicked.connect(self.browse)
         el.addWidget(retry, 0, Qt.AlignmentFlag.AlignLeft)
         self.stack.addWidget(self.error)  # 3
         self.add(self.stack)
         session.inputsChanged.connect(self._on_loading)
+        session.loadProgress.connect(self._on_load_progress)
+        session.loadCancelled.connect(self._on_load_cancelled)
         session.summaryReady.connect(self._on_summary)
         session.summaryFailed.connect(self._on_error)
+        session.issuesChanged.connect(lambda *_: self._refresh_large_traj())
+        session.settingsChanged.connect(lambda *_: self._refresh_large_traj())
+
+    @staticmethod
+    def _diagnose_open_error(msg: str) -> str:
+        low = (msg or "").lower()
+        if "atom" in low and ("mismatch" in low or "differ" in low or "same" in low or "count" in low):
+            return "The topology and trajectory have different atom counts. Select a matching topology and trajectory pair."
+        if "not found" in low or "filenotfound" in low or "no such file" in low or "does not exist" in low or "missing" in low:
+            return "One of the selected files could not be found. Check that the path still exists and is accessible."
+        if "directory" in low:
+            return "A folder was selected instead of a file. Pick a topology or trajectory file."
+        if "permission" in low or "access denied" in low:
+            return "Permission denied while opening the file. Check read permissions."
+        if "format" in low or "unknown" in low or "extension" in low or "reader" in low:
+            return "Unsupported or unrecognized file format. Use .gro, .pdb, .psf, .tpr with .xtc, .trr, .dcd, or .nc."
+        if "empty" in low or "truncat" in low or "corrupt" in low or "0 frame" in low or "cannot read" in low:
+            return "The file appears empty, truncated, or corrupted. Verify the file on disk and try again."
+        return "Check that both files exist, are readable, and describe the same molecular system."
 
     def refresh_theme(self) -> None:
         super().refresh_theme()
@@ -137,13 +191,62 @@ class ImportCard(Card):
             self.drop.refresh_theme()
 
     def _on_loading(self) -> None:
+        self._large_traj_dismissed = False
+        self._large_traj_issue = None
+        self.large_traj_box.hide()
+        self.loading_label.setText("Reading the files…")
+        self.loading_bar.setRange(0, 0)
+        self.cancel_load_btn.setEnabled(bool(self.session.loading))
         self.stack.setCurrentIndex(2)
         self.set_status("loading…", "accent")
 
+    def _on_load_progress(self, cur: int, tot: int, msg: str) -> None:
+        if tot > 0:
+            self.loading_bar.setRange(0, tot)
+            self.loading_bar.setValue(cur)
+        else:
+            self.loading_bar.setRange(0, 0)
+        if msg:
+            self.loading_label.setText(msg)
+        self.cancel_load_btn.setEnabled(bool(self.session.loading))
+
+    def _on_load_cancelled(self) -> None:
+        self.cancel_load_btn.setEnabled(False)
+        if self.session.summary is None:
+            self.stack.setCurrentIndex(0)
+            self.set_status("cancelled", "warn")
+        else:
+            self.stack.setCurrentIndex(1)
+            self.set_status("ready", "ok")
+
     def _on_error(self, msg: str) -> None:
         self.error_text.setText(msg)
+        self.error_hint.setText(self._diagnose_open_error(msg))
         self.stack.setCurrentIndex(3)
         self.set_status("failed", "err")
+
+    def _refresh_large_traj(self) -> None:
+        if self.session.summary is None or self._large_traj_dismissed:
+            self.large_traj_box.hide()
+            return
+        issue = next((i for i in self.session.issues() if i.code == "run.large_trajectory"), None)
+        self._large_traj_issue = issue
+        if issue is None:
+            self.large_traj_box.hide()
+            return
+        self.large_traj_label.setText(issue.message)
+        self.large_traj_apply_btn.setText(issue.fix_label or "Use suggested stride")
+        self.large_traj_apply_btn.setVisible(issue.fix is not None)
+        self.large_traj_box.show()
+
+    def _apply_large_traj(self) -> None:
+        if self._large_traj_issue is not None and self._large_traj_issue.fix is not None:
+            self._large_traj_issue.fix()
+            self._refresh_large_traj()
+
+    def _keep_stride_one(self) -> None:
+        self._large_traj_dismissed = True
+        self.large_traj_box.hide()
 
     def _on_summary(self, s: dict) -> None:
         while self.file_rows.count():
@@ -187,6 +290,8 @@ class ImportCard(Card):
             self.time_chip.set("single frame", "warn")
         self.notes.setText(" ".join(s.get("notes", [])))
         self.notes.setVisible(bool(s.get("notes")))
+        self._large_traj_dismissed = False
+        self._refresh_large_traj()
         self.stack.setCurrentIndex(1)
         self.set_status("ready", "ok")
 
@@ -214,10 +319,10 @@ class ZoneCard(Card):
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(10)
         self.slider = QtWidgets.QSlider(Qt.Orientation.Horizontal)
-        self.slider.setRange(5, 150)
+        self.slider.setRange(1, 300)
         self.slider.setToolTip("Distance from the selection to the solvent's probe atom (usually the water oxygen)")
         self.cutoff = QtWidgets.QDoubleSpinBox()
-        self.cutoff.setRange(0.5, 30.0)
+        self.cutoff.setRange(0.05, 30.0)
         self.cutoff.setDecimals(2)
         self.cutoff.setSingleStep(0.1)
         self.cutoff.setSuffix(" Å")
@@ -242,7 +347,7 @@ class ZoneCard(Card):
         # advanced
         self.f_b = ParamField.text("Second selection (optional)", "", placeholder="e.g.  resname LIG", help_key=None,
                                    tooltip="Combine with another part of the solute")
-        self.f_bcut = ParamField.spin("Second distance", 3.5, 0.5, 30.0, 0.1, "Å", decimals=2)
+        self.f_bcut = ParamField.spin("Second distance", 3.5, 0.05, 30.0, 0.1, "Å", decimals=2)
         self.f_comb = ParamField.combo("Combine", [("both (AND)", "AND"), ("either (OR)", "OR")], "AND")
         self.f_shells = ParamField.text("Extra radii (Å, comma separated)", "", placeholder="e.g.  5.0, 7.5",
                                         tooltip="Extra distances measured from the selection itself; the zone is the largest one")
@@ -267,13 +372,33 @@ class ZoneCard(Card):
         self.guide.cutoffChanged.connect(self._guide_changed)
         self.suggest_btn.clicked.connect(self._use_suggestion)
         for f in (self.f_b, self.f_bcut, self.f_comb, self.f_shells, self.f_dynamic, self.f_probe, self.f_names, self.f_probe_sel, self.f_ions):
-            f.valueChanged.connect(lambda *_: self._debounce.start())
+            f.valueChanged.connect(self._on_adv_edited)
+        self._last_sv = (
+            list(session.solvent.resnames),
+            session.solvent.probe_selection,
+            session.solvent.probe_position,
+            bool(session.solvent.include_ions),
+        )
+        session.inputsChanged.connect(self._on_inputs_changed)
         session.summaryReady.connect(self._on_summary)
+        session.summaryFailed.connect(lambda *_: self.setEnabled(False) if self.session.summary is None else None)
+        session.loadCancelled.connect(lambda *_: self.setEnabled(False) if self.session.summary is None else None)
+        session.beforeRun.connect(self.flush_pending)
         session.selectionInfo.connect(self._on_selection_info)
         session.zoneChanged.connect(self._sync_from_session)
+        session.settingsChanged.connect(self._sync_solvent_from_session)
         session.curveReady.connect(self._on_curve)
         session.sceneReady.connect(self._on_scene)
         self.setEnabled(False)
+
+    def _on_inputs_changed(self) -> None:
+        self._debounce.stop()
+        self.setEnabled(False)
+
+    def flush_pending(self) -> None:
+        if self._debounce.isActive():
+            self._debounce.stop()
+            self._push_advanced()
 
     # ---------------------------------------------------------------------------- session → UI
     def _on_summary(self, s: dict) -> None:
@@ -297,39 +422,76 @@ class ZoneCard(Card):
         set_prop(custom, "variant", "chip")
         custom.clicked.connect(lambda: (self.selection.setFocus(), self.selection.selectAll()))
         self.chip_flow.addWidget(custom)
-        self.f_names.set_value(", ".join(self.session.solvent.resnames))
-        self.f_names.set_default(", ".join(self.session.solvent.resnames))
-        self.f_probe_sel.set_value(self.session.solvent.probe_selection)
-        self.f_probe_sel.set_default(self.session.solvent.probe_selection)
-        # a project file may carry advanced zone settings: show them (silently; nothing is re-pushed to the session)
-        z, sv = self.session.zone, self.session.solvent
-        self.f_b.set_value(z.anchor_b)
-        self.f_bcut.set_value(z.cutoff_b)
-        self.f_comb.set_value(z.combine)
-        self.f_shells.set_value(", ".join(f"{x:g}" for x in z.shells))
-        self.f_dynamic.set_value(bool(z.updating))
-        self.f_probe.set_value(sv.probe_position)
-        self.f_ions.set_value(bool(sv.include_ions))
+        self._debounce.stop()
+        self._building = True
+        try:
+            lim = s.get("min_image_limit")
+            hi = max(
+                2.0,
+                float(lim) * 1.5 if lim else 30.0,
+                float(self.session.zone.cutoff),
+                float(self.session.zone.cutoff_b),
+            )
+            self.cutoff.setMaximum(hi)
+            self.slider.setRange(max(1, int(round(self.cutoff.minimum() * 10))), int(round(hi * 10)))
+            self.f_bcut.control.setMaximum(hi)
+            self.guide.set_cutoff_bounds(self.cutoff.minimum(), hi)
+            z, sv = self.session.zone, self.session.solvent
+            det_names = ", ".join(s.get("water_resnames") or sv.resnames)
+            det_probe = s.get("probe_selection") or sv.probe_selection
+            self.f_names.set_default(det_names)
+            self.f_names.set_value(", ".join(sv.resnames))
+            self.f_probe_sel.set_default(det_probe)
+            self.f_probe_sel.set_value(sv.probe_selection)
+            # a project file may carry advanced zone settings: show them (silently; nothing is re-pushed to the session)
+            self.f_b.set_value(z.anchor_b)
+            self.f_bcut.set_value(z.cutoff_b)
+            self.f_comb.set_value(z.combine)
+            self.f_shells.set_value(", ".join(f"{x:g}" for x in z.shells))
+            self.f_dynamic.set_value(bool(z.updating))
+            self.f_probe.set_value(sv.probe_position)
+            self.f_ions.set_value(bool(sv.include_ions))
+            self._last_sv = (list(sv.resnames), sv.probe_selection, sv.probe_position, bool(sv.include_ions))
+            self._refresh_adv_count()
+        finally:
+            self._building = False
         self._sync_from_session()
         self.session.ask_curve(0)
-        lim = s.get("min_image_limit")
-        if lim:
-            self.cutoff.setMaximum(max(2.0, lim * 1.5))
+
+    def _sync_solvent_from_session(self) -> None:
+        if self._building:
+            return
+        sv = self.session.solvent
+        cur_sv = (list(sv.resnames), sv.probe_selection, sv.probe_position, bool(sv.include_ions))
+        if self._debounce.isActive() and cur_sv == self._last_sv:
+            return
+        self._building = True
+        try:
+            self.f_names.set_value(", ".join(sv.resnames))
+            self.f_probe_sel.set_value(sv.probe_selection)
+            self.f_probe.set_value(sv.probe_position)
+            self.f_ions.set_value(bool(sv.include_ions))
+            self._last_sv = cur_sv
+            self._refresh_adv_count()
+        finally:
+            self._building = False
 
     def _sync_from_session(self) -> None:
         z = self.session.zone
         self._building = True
-        if self.selection.text() != z.anchor:
-            self.selection.setText(z.anchor)
-        self.cutoff.setValue(z.cutoff)
-        self.slider.setValue(int(round(z.cutoff * 10)))
-        self.guide.set_cutoff(z.cutoff)
-        for b in self._chips:
-            on = b.property("selection") == z.anchor
-            b.setChecked(on)
-            set_prop(b, "checked", "true" if on else "false")
-        self.description.setText(("Definition: " + z.describe()) if z.is_defined else "")
-        self._building = False
+        try:
+            if self.selection.text() != z.anchor:
+                self.selection.setText(z.anchor)
+            self.cutoff.setValue(z.cutoff)
+            self.slider.setValue(max(self.slider.minimum(), int(round(z.cutoff * 10))))
+            self.guide.set_cutoff(z.cutoff)
+            for b in self._chips:
+                on = b.property("selection") == z.anchor
+                b.setChecked(on)
+                set_prop(b, "checked", "true" if on else "false")
+            self.description.setText(("Definition: " + z.describe()) if z.is_defined else "")
+        finally:
+            self._building = False
         self.set_status("defined" if z.is_defined and self.session.selection_ok is not False else "incomplete",
                         "ok" if z.is_defined and self.session.selection_ok is not False else "warn")
 
@@ -349,7 +511,9 @@ class ZoneCard(Card):
     def _on_curve(self, out: dict) -> None:
         if not out.get("ok"):
             return
-        sug = self.guide.set_distances(out["nearest"], self.session.zone.cutoff)
+        cutoff = float(self.session.zone.cutoff)
+        r_max = max(12.0, cutoff + 2.0) if cutoff > 12.0 else 12.0
+        sug = self.guide.set_distances(out["nearest"], cutoff, r_max=r_max)
         if sug:
             self.suggest_btn.setText(f"Use {sug:.2f} Å (end of the first shell)")
             self.suggest_btn.show()
@@ -380,7 +544,7 @@ class ZoneCard(Card):
         if self._building:
             return
         self._building = True
-        self.slider.setValue(int(round(v * 10)))
+        self.slider.setValue(max(self.slider.minimum(), int(round(v * 10))))
         self._building = False
         self._set_cutoff(v)
 
@@ -399,7 +563,13 @@ class ZoneCard(Card):
         if s:
             self.cutoff.setValue(round(s, 2))
 
+    def _on_adv_edited(self, *_) -> None:
+        if not self._building and not self.session.loading:
+            self._debounce.start()
+
     def _push_advanced(self) -> None:
+        if self._building or self.session.loading:
+            return
         names = [n.strip() for n in self.f_names.value().split(",") if n.strip()]
         shells = []
         for tok in self.f_shells.value().replace(";", ",").split(","):
@@ -409,10 +579,21 @@ class ZoneCard(Card):
                     shells.append(float(tok))
                 except ValueError:
                     pass
-        self.session.set_solvent(resnames=names, probe_selection=self.f_probe_sel.value().strip() or "name O OW OH2",
-                                 probe_position=self.f_probe.value(), include_ions=self.f_ions.value())
-        self.session.set_zone(anchor_b=self.f_b.value().strip(), cutoff_b=float(self.f_bcut.value()), combine=self.f_comb.value(),
-                              shells=shells, updating=bool(self.f_dynamic.value()), probe_mode="probe")
+        self._debounce.stop()
+        self._building = True
+        try:
+            self.session.set_solvent(resnames=names, probe_selection=self.f_probe_sel.value().strip() or "name O OW OH2",
+                                     probe_position=self.f_probe.value(), include_ions=self.f_ions.value())
+            self._last_sv = (
+                list(self.session.solvent.resnames),
+                self.session.solvent.probe_selection,
+                self.session.solvent.probe_position,
+                bool(self.session.solvent.include_ions),
+            )
+            self.session.set_zone(anchor_b=self.f_b.value().strip(), cutoff_b=float(self.f_bcut.value()), combine=self.f_comb.value(),
+                                  shells=shells, updating=bool(self.f_dynamic.value()), probe_mode=self.session.zone.probe_mode)
+        finally:
+            self._building = False
         self.session.ask_scene(getattr(self.session, "preview_frame", 0))
 
 
@@ -424,6 +605,7 @@ class RunCard(Card):
         super().__init__("3 · Run settings", "bolt", "These stay visible next to the results, so every number can be traced to its settings.",
                          parent=parent)
         self.session = session
+        self._syncing = False
         self.f_start = ParamField.spin("First frame", 0, 0, 10_000_000, 1, "", tooltip="Index of the first frame to analyse (0 = start)")
         self.f_stop = ParamField.spin("Last frame", 0, 0, 10_000_000, 1, "", special="to the end",
                                       tooltip="Analyse up to (not including) this frame index; 0 means up to the last frame")
@@ -460,11 +642,20 @@ class RunCard(Card):
         for f in (self.f_start, self.f_stop, self.f_stride, self.f_gap, self.f_blocks, self.f_sens, self.f_workers, self.f_dt,
                   self.f_density, self.f_spacing, self.f_padding, self.f_outdir):
             f.valueChanged.connect(lambda *_: self._push())
+        session.inputsChanged.connect(self._on_inputs_changed)
         session.summaryReady.connect(self._on_summary)
+        session.summaryFailed.connect(lambda *_: self.setEnabled(False) if self.session.summary is None else None)
+        session.loadCancelled.connect(lambda *_: self.setEnabled(False) if self.session.summary is None else None)
+        session.settingsChanged.connect(self._sync_from_session)
         session.issuesChanged.connect(self._on_issues)
         session.runStarted.connect(lambda: self._set_running(True))
         session.resultReady.connect(lambda *_: self._set_running(False))
         session.runFailed.connect(lambda *_: self._set_running(False))
+        session.runCancelled.connect(lambda *_: self._set_running(False))
+        self.setEnabled(False)
+
+    def _on_inputs_changed(self) -> None:
+        self._set_running(False)
         self.setEnabled(False)
 
     def _browse_out(self) -> None:
@@ -472,28 +663,61 @@ class RunCard(Card):
         if d:
             self.f_outdir.set_value(d, emit=True)
 
-    def _on_summary(self, s: dict) -> None:
-        self.setEnabled(True)
-        n = int(s["n_frames"])
-        self.f_stop.control.setMaximum(max(n, 1))
-        self.f_start.control.setMaximum(max(n - 1, 0))
-        for f, v in ((self.f_start, 0), (self.f_stop, 0), (self.f_stride, self.session.run.stride)):
-            f.set_default(v)
-            f.set_value(v)
-        self.f_outdir.set_value(self.session.run.output_dir)
-        self.f_outdir.set_default(self.session.run.output_dir)
-        self.f_dt.setVisible(bool(s.get("time_assumed")))
+    def _sync_from_session(self) -> None:
+        if self._syncing:
+            return
+        r = self.session.run
+        s = self.session.summary or {}
+        self._syncing = True
+        try:
+            self.f_start.set_value(int(r.frame_start), emit=False)
+            self.f_stop.set_value(0 if r.frame_stop is None else int(r.frame_stop), emit=False)
+            self.f_stride.set_value(max(1, int(r.stride)), emit=False)
+            self.f_gap.set_value(float(r.gap_time or 0.0), emit=False)
+            self.f_blocks.set_value(int(r.blocks), emit=False)
+            self.f_sens.set_value(bool(r.stride_sensitivity), emit=False)
+            self.f_workers.set_value(int(r.workers or 0), emit=False)
+            self.f_dt.set_value(float(r.dt_override or 0.0), emit=False)
+            self.f_density.set_value(bool(r.density), emit=False)
+            self.f_spacing.set_value(float(r.density_spacing), emit=False)
+            self.f_padding.set_value(float(r.density_padding), emit=False)
+            self.f_outdir.set_value(str(r.output_dir or ""), emit=False)
+            self.f_dt.setVisible(bool(s.get("time_assumed")) or bool(r.dt_override))
+            self._refresh_adv_count()
+        finally:
+            self._syncing = False
         self._refresh_summary()
 
+    def _on_summary(self, s: dict) -> None:
+        from app.workbench import model
+
+        self.setEnabled(True)
+        n = int(s["n_frames"])
+        self._syncing = True
+        try:
+            self.f_stop.control.setMaximum(max(n, 1))
+            self.f_start.control.setMaximum(max(n - 1, 0))
+            default_out = model.default_output_dir(self.session.topology) if self.session.topology else self.session.run.output_dir
+            self.f_outdir.set_default(default_out)
+        finally:
+            self._syncing = False
+        self._sync_from_session()
+
     def _push(self) -> None:
+        if self._syncing:
+            return
         stop = int(self.f_stop.value())
-        self.session.set_run(
-            frame_start=int(self.f_start.value()), frame_stop=None if stop <= 0 else stop, stride=int(self.f_stride.value()),
-            gap_time=float(self.f_gap.value()), blocks=int(self.f_blocks.value()), stride_sensitivity=bool(self.f_sens.value()),
-            workers=int(self.f_workers.value()), dt_override=float(self.f_dt.value()) or None, density=bool(self.f_density.value()),
-            density_spacing=float(self.f_spacing.value()), density_padding=float(self.f_padding.value()),
-            output_dir=self.f_outdir.value().strip() or self.session.run.output_dir,
-        )
+        self._syncing = True
+        try:
+            self.session.set_run(
+                frame_start=int(self.f_start.value()), frame_stop=None if stop <= 0 else stop, stride=int(self.f_stride.value()),
+                gap_time=float(self.f_gap.value()), blocks=int(self.f_blocks.value()), stride_sensitivity=bool(self.f_sens.value()),
+                workers=int(self.f_workers.value()), dt_override=float(self.f_dt.value()) or None, density=bool(self.f_density.value()),
+                density_spacing=float(self.f_spacing.value()), density_padding=float(self.f_padding.value()),
+                output_dir=self.f_outdir.value().strip() or self.session.run.output_dir,
+            )
+        finally:
+            self._syncing = False
         self._refresh_summary()
 
     def _refresh_summary(self) -> None:

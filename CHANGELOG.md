@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.2.0
+
+Evidence for the Workbench interaction, latency, freeze, cancellation, and memory improvements is in [docs/evidence/workbench_interaction_bench.md](docs/evidence/workbench_interaction_bench.md).
+
+### Added
+
+- **Live streaming run telemetry & explicit result lifecycle**: Throttled (~150 ms) live frame rate, ETA, and running occupancy updates during `SOZAnalysisEngine.run`; explicit `Session` result states (`empty`, `preview`, `running`, `complete`, `partial_cancelled`, `stale`) with `Stepper` status reflection.
+- **Navigation clarity, guarded shortcuts & command palette**: `Stepper` prerequisite gating with `disabledReason` focus/guidance on blocked clicks, `Ctrl+K` quick action/parameter jumper, `Ctrl+1..5` step shortcuts, `isTyping`-guarded `Space` run shortcut, and synchronized `ZoneCard` cutoff slider range.
+- **3D subsampling HUD badges & unblocked post-run live preview**: Explicit `"Showing X of Y atoms / Z of W waters"` indicator on `StageView`; adjusting cutoff/anchor after a completed run resumes live `"PREVIEW (N sampled frames)"` without erasing `last_complete_result`.
+- **Staleness honesty & recovery UI**: `STALE` banners and stale `StatTile` styling whenever `zone`, `solvent`, or `run` diverges from the active result; confirmation gate before exporting stale results; immediate `"Cancelling…"` feedback with prior-result restore or explicit partial keep on mid-run cancel; structured `ImportCard` error remediation; `ExportPanel` *Verify files* runs both `verify_inputs` and `verify_export`.
+- **Workstation pilot localisation (`web/pilot/`)**: Bilingual `pt-BR` / `en-GB` interface, language switcher endpoint (`/sozlab/idioma/`), country/`Accept-Language` resolution, and translated run parameters/errors.
+- **Opaque-box E2E test suite & interaction benchmark (`tests/e2e/`, `bench/gui/workbench_interaction_bench.py`)**: 4-tier E2E suite covering GUI/CLI parity, units, uncertainty, stride sensitivity, zero silent downsampling, staleness, cancellation, and project reopening.
+
+### Changed & Improved (measured in `docs/evidence/workbench_interaction_bench.md`)
+
+- **Fast single-pass import & scene-first preview deduplication**: Reuses opened `mda.Universe`/solvent metadata from `scan_inputs` into `PreviewWorker`, prioritizes 3D scene rendering before series extraction, and deduplicates pending preview tokens (`isovitexin` 83,499 atoms: first 3D scene **12.41 s → 2.04 s**, first series **18.08 s → 5.08 s**; `large-synthetic`: summary **0.85 s → 0.26 s**).
+- **Deferred, vectorized `Tables` tab**: Defers table population until the `Tables` tab is active and sorts in pandas/NumPy instead of Python `QSortFilterProxyModel.lessThan`, reducing run-completion UI freeze by **96–99%** (`1.82–10.94 s → 0.066–0.089 s`) and `Tables` mode switching by **78–605×** (`0.82–7.14 s → 0.011–0.012 s`).
+- **Bounded worker pool & cooperative cancellation**: Caps automatic worker spawning (e.g. `63 → 8` workers on `large-synthetic`, `21 → 1` serial on `isovitexin`), cuts total Workbench run time **2.1–3.0×** across all three benchmark datasets while lowering peak memory (`vm_hwm_mb` **467.33 → 451.28 MB** on `isovitexin`), and delivers **< 0.1 ms** immediate `"Cancelling…"` feedback.
+- **Zero silent downsampling**: Trajectory import always preserves `stride = 1` by default instead of silently downsampling trajectories above 3,000 frames; coarse-stride suggestions remain non-mutating.
+
+### Fixed
+
+- **Irregular-time durations & complete report manifests** (`8104aaf`): Respects irregular frame intervals in timing/residence calculations and verifies complete report manifests cleanly.
+- **Project reopen state restoration**: Sets `solvent.auto = False` on `Session.load_project()`, clears stale `snapshots` on `open_inputs()`/`load_project()`, and hydrates all 12 `RunSpec` fields in `RunCard`.
+- **Single-atom water classification & `CutoffGuide` scene leak**: Recognizes single-atom water residues (`SOL`, etc.) safely without breaking CLI/GUI parity; fixes `pg.ViewBox`/axis item leaks in `CutoffGuide.set_distances()`.
+- **Pre-frame-1 cancellation recovery**: `RunCard` and `Session` cleanly recover from cancellations triggered before frame 1 and preserve `last_complete_result`.
+
 ## 2.1.0
 
 Evidence for every item marked **(measured)** is in [docs/evidence](docs/evidence/README.md). The `bench/repro` harness

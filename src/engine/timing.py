@@ -222,3 +222,10 @@ def gap_tolerance_in_frames(tolerance_time: float, timing: FrameTiming) -> int:
     if not timing.usable or tolerance_time is None or tolerance_time <= 0:
         return 0
     return int(np.floor(tolerance_time / timing.dt_median + 1e-9))
+
+
+def gap_is_short(previous_end, next_start, max_samples, edges=None, max_time=None):
+    """Compare the absent samples between two visits in the requested units."""
+    if edges is None:
+        return next_start - previous_end - 1 <= max_samples
+    return edges[next_start] - edges[previous_end + 1] <= max_time + 1e-9

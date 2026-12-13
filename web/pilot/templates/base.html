@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="{{ aw_lang }}">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow"><meta name="color-scheme" content="dark">
+  <meta name="description" content="{{ i18n.meta_description }}">
+  <title>{% block title %}SOZLab{% endblock %} · AMAZONIA WORKS</title>
+  <link rel="icon" href="/sozlab/static/mark.svg">
+  <link rel="stylesheet" href="/sozlab/static/pilot.css">
+  <script defer src="/sozlab/static/pilot.js"></script>
+</head>
+<body>
+  <header class="top"><nav class="wrap">
+    <a class="brand" href="{% url 'home' %}"><img src="/sozlab/static/mark.svg" alt="" width="34" height="34">SOZLab</a>
+    <a class="studio" href="https://amazoniaworks.com/#work">AMAZONIA WORKS</a>
+    <form class="lang-switch" method="post" action="{% url 'set_language' %}" role="group" aria-label="{{ i18n.lang_switcher_aria }}" data-aw-switcher="true">{% csrf_token %}
+      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+      <button type="submit" name="lang" value="pt-BR" lang="pt-BR" aria-pressed="{% if aw_lang == 'pt-BR' %}true{% else %}false{% endif %}"><span aria-hidden="true">🇧🇷</span> Português (Brasil)</button>
+      <button type="submit" name="lang" value="en-GB" lang="en-GB" aria-pressed="{% if aw_lang == 'en-GB' %}true{% else %}false{% endif %}"><span aria-hidden="true">🇬🇧</span> English (UK)</button>
+    </form>
+    {% if user.is_authenticated %}<form class="account" method="post" action="{% url 'logout' %}">{% csrf_token %}<span>{{ user.username }}</span><button class="text" type="submit">{{ i18n.nav_logout }}</button></form>{% endif %}
+  </nav></header>
+  <main class="wrap">{% block body %}{% endblock %}</main>
+  <footer class="wrap"><span>SOZLab · Amazonia Works</span><a href="https://github.com/aleff-ferreira/SOZLab" rel="noreferrer">{{ i18n.footer_repo }}</a></footer>
+</body>
+</html>

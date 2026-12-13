@@ -30,7 +30,7 @@ import pandas as pd
 
 from engine import residence as res_mod
 from engine.solvent import SolventRecord
-from engine.timing import FrameTiming, assess_timing, SOURCE_TRAJECTORY, segment_boundaries
+from engine.timing import FrameTiming, assess_timing, SOURCE_TRAJECTORY, gap_is_short, gap_tolerance_in_frames, segment_boundaries
 from engine.uncertainty import block_ranges, block_summary, mean_with_error
 
 
@@ -130,7 +130,7 @@ class StatsAccumulator:
         self.last_sample_index = sample_index
 
     # ------------------------------------------------------------------ results
-    def _all_runs(self, gap_tolerance: Optional[int] = None) -> Tuple[Dict[int, List[Tuple[int, int]]], Dict[int, List[Tuple[int, int]]]]:
+    def _all_runs(self, gap_tolerance: Optional[int] = None, edges=None, max_time=None) -> Tuple[Dict[int, List[Tuple[int, int]]], Dict[int, List[Tuple[int, int]]]]:
         """Continuous and intermittent runs, including runs still open at the last sample.
 
         Intermittent runs merge continuous runs separated by at most ``gap_tolerance`` absent
@@ -145,7 +145,7 @@ class StatsAccumulator:
         for r, segs in cont.items():
             merged = [list(segs[0])]
             for a, b in segs[1:]:
-                if a - merged[-1][1] - 1 <= g:
+                if gap_is_short(merged[-1][1], a, g, edges, max_time):
                     merged[-1][1] = b
                 else:
                     merged.append([a, b])
@@ -169,6 +169,7 @@ class StatsAccumulator:
         timing: Optional[FrameTiming] = None,
         n_blocks: int = 5,
         gap_tolerance: Optional[int] = None,
+        gap_tolerance_time: Optional[float] = None,
     ) -> Dict[str, object]:
         n_frames = len(self.frame_times)
         if n_frames == 0:
@@ -180,7 +181,11 @@ class StatsAccumulator:
         bounds = segment_boundaries(times)
 
         gap = self.gap_tolerance if gap_tolerance is None else int(gap_tolerance)
-        cont, inter = self._all_runs(gap)
+        physical_gap = gap_tolerance_time is not None and timing.usable
+        if physical_gap:
+            gap = gap_tolerance_in_frames(gap_tolerance_time, timing)
+        irregular_gap = physical_gap and not timing.uniform
+        cont, inter = self._all_runs(gap, bounds if irregular_gap else None, gap_tolerance_time)
         c_own, c_a, c_b = self._flatten(cont)
         i_own, i_a, i_b = self._flatten(inter)
 
@@ -298,8 +303,8 @@ class StatsAccumulator:
             "time_unit": time_unit,
             "continuous": _residence_block(c_a, c_b, c_dur, c_left, c_right, surv_c),
             "intermittent": _residence_block(i_a, i_b, i_dur, i_left, i_right, surv_i),
-            "gap_tolerance_samples": gap,
-            "gap_tolerance_time": gap * dt if timing.usable else float("nan"),
+            "gap_tolerance_samples": None if irregular_gap else gap,
+            "gap_tolerance_time": gap_tolerance_time if physical_gap else (gap * dt if timing.usable else float("nan")),
         }
 
         # --- survival table ------------------------------------------------------------------

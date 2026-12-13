@@ -460,29 +460,71 @@ class CutoffGuide(_Chart):
         super().__init__("Where is the solvent? Drag the line to set the cutoff", "Distance from the selection (Å)",
                          "molecules in this frame", parent)
         self._r = np.empty(0)
-        self._line = pg.InfiniteLine(pos=3.5, angle=90, movable=True, bounds=(0.5, 30), pen=pen("solute", 2.0),
+        self._r_max = 12.0
+        self._bounds = (0.05, 30.0)
+        self._line = pg.InfiniteLine(pos=3.5, angle=90, movable=True, bounds=self._bounds, pen=pen("solute", 2.0),
                                      hoverPen=pen("solute", 3.0))
         self._line.setZValue(30)
         self._line.sigPositionChanged.connect(lambda: self._emit())
         self._blocking = False
         self._suggest: Optional[float] = None
+        self._right_vb = pg.ViewBox(enableMenu=False)
+        self.plot.showAxis("right")
+        self.plot.scene().addItem(self._right_vb)
+        self.plot.getAxis("right").linkToView(self._right_vb)
+        self._right_vb.setXLink(self.plot)
+        self.plot.getViewBox().sigResized.connect(self._sync_right_vb)
+        self._style_right_axis()
         self.show_empty("Pick a selection to see where the solvent sits around it.")
+
+    def _style_right_axis(self) -> None:
+        ax = self.plot.getAxis("right")
+        ax.setLabel("cumulative molecules", color=_t().t["ink2"])
+        ax.setPen(pg.mkPen(_t().t["line2"]))
+        ax.setTextPen(pg.mkPen(_t().t["ink2"]))
+
+    def _sync_right_vb(self) -> None:
+        vb = self.plot.getViewBox()
+        self._right_vb.setGeometry(vb.sceneBoundingRect())
+        self._right_vb.linkedViewChanged(vb, self._right_vb.XAxis)
+
+    def refresh_theme(self) -> None:
+        super().refresh_theme()
+        if hasattr(self, "_right_vb"):
+            self._style_right_axis()
+
+    def set_cutoff_bounds(self, lo: float, hi: float) -> None:
+        self._bounds = (float(lo), float(hi))
+        self._line.setBounds(self._bounds)
 
     def _emit(self) -> None:
         if not self._blocking:
             self.cutoffChanged.emit(float(self._line.value()))
 
     def set_cutoff(self, r: float) -> None:
+        val = float(r)
+        if val > self._bounds[1]:
+            self.set_cutoff_bounds(self._bounds[0], val + 2.0)
         self._blocking = True
-        self._line.setValue(float(r))
+        self._line.setValue(val)
         self._blocking = False
+        if val > self._r_max:
+            self._r_max = val + 2.0
+            self.plot.setXRange(0, self._r_max)
 
     def set_distances(self, nearest_distance: np.ndarray, cutoff: float, r_max: float = 12.0) -> Optional[float]:
         self.plot.clear()
+        self._right_vb.clear()
+        cutoff_val = float(cutoff)
+        r_max = float(r_max)
+        if cutoff_val > 12.0 or cutoff_val > r_max:
+            r_max = max(r_max, cutoff_val + 2.0)
+        self._r_max = r_max
         d = np.asarray(nearest_distance, dtype=float)
         d = d[np.isfinite(d) & (d <= r_max)]
         self._r = d
         if d.size < 5:
+            self._suggest = None
             self.show_empty("No solvent found near this selection in this frame.")
             return None
         self.hide_empty()
@@ -490,25 +532,12 @@ class CutoffGuide(_Chart):
         counts, edges = np.histogram(d, bins=bins)
         self.plot.addItem(pg.BarGraphItem(x=edges[:-1] + 0.125, height=counts, width=0.22, brush=brush("solvent", 0.8), pen=pg.mkPen(None)))
         cum = np.cumsum(counts)
-        right = pg.ViewBox()
-        self.plot.showAxis("right")
-        self.plot.scene().addItem(right)
-        self.plot.getAxis("right").linkToView(right)
-        right.setXLink(self.plot)
-        self.plot.getAxis("right").setLabel("cumulative molecules", color=_t().t["ink2"])
-        self.plot.getAxis("right").setPen(pg.mkPen(_t().t["line2"]))
-        self.plot.getAxis("right").setTextPen(pg.mkPen(_t().t["ink2"]))
-        right.addItem(pg.PlotDataItem(edges[1:], cum, pen=pen("accent", 1.6)))
-        right.setYRange(0, max(cum.max(), 1) * 1.05)
-
-        def upd():
-            right.setGeometry(self.plot.getViewBox().sceneBoundingRect())
-            right.linkedViewChanged(self.plot.getViewBox(), right.XAxis)
-
-        upd()
-        self.plot.getViewBox().sigResized.connect(upd)
+        self._style_right_axis()
+        self._right_vb.addItem(pg.PlotDataItem(edges[1:], cum, pen=pen("accent", 1.6)))
+        self._right_vb.setYRange(0, max(cum.max(), 1) * 1.05)
+        self._sync_right_vb()
         self.plot.addItem(self._line)
-        self.set_cutoff(cutoff)
+        self.set_cutoff(cutoff_val)
         self.plot.setXRange(0, r_max)
         # suggest: first local minimum after the first peak of the smoothed histogram
         sm = np.convolve(counts.astype(float), np.ones(3) / 3, mode="same")
@@ -534,6 +563,39 @@ class PandasModel(QtCore.QAbstractTableModel):
         self.beginResetModel()
         self._df = df.reset_index(drop=True)
         self.endResetModel()
+
+    def sort(self, column: int, order: Qt.SortOrder = Qt.SortOrder.AscendingOrder) -> None:  # noqa: N802
+        if column < 0 or column >= self._df.shape[1] or len(self._df) <= 1:
+            return
+        col = self._df.columns[column]
+        asc = order == Qt.SortOrder.AscendingOrder
+        self.beginResetModel()
+        try:
+            s = self._df[col]
+            if pd.api.types.is_numeric_dtype(s) or pd.api.types.is_bool_dtype(s) or pd.api.types.is_datetime64_any_dtype(s):
+                self._df = self._df.sort_values(
+                    by=col, ascending=asc, kind="mergesort", na_position="last", ignore_index=True
+                )
+            else:
+                self._df = self._df.sort_values(
+                    by=col,
+                    ascending=asc,
+                    kind="mergesort",
+                    na_position="last",
+                    ignore_index=True,
+                    key=lambda c: c.where(c.isna(), c.astype(str)),
+                )
+        except TypeError:
+            self._df = self._df.sort_values(
+                by=col,
+                ascending=asc,
+                kind="mergesort",
+                na_position="last",
+                ignore_index=True,
+                key=lambda c: c.where(c.isna(), c.astype(str)),
+            )
+        finally:
+            self.endResetModel()
 
     def rowCount(self, parent=QtCore.QModelIndex()):  # noqa: N802
         return 0 if parent.isValid() else len(self._df)
@@ -561,13 +623,13 @@ class PandasModel(QtCore.QAbstractTableModel):
         return None
 
 
-class _SortProxy(QtCore.QSortFilterProxyModel):
-    def lessThan(self, left, right):  # noqa: N802
-        a, b = left.data(Qt.ItemDataRole.UserRole), right.data(Qt.ItemDataRole.UserRole)
-        try:
-            return a < b
-        except TypeError:
-            return str(a) < str(b)
+class _FilterProxy(QtCore.QSortFilterProxyModel):
+    def sort(self, column: int, order: Qt.SortOrder = Qt.SortOrder.AscendingOrder) -> None:  # noqa: N802
+        if column < 0:
+            return
+        src = self.sourceModel()
+        if src is not None:
+            src.sort(column, order)
 
 
 class TableChart(QtWidgets.QWidget):
@@ -585,7 +647,7 @@ class TableChart(QtWidgets.QWidget):
         self.search.setClearButtonEnabled(True)
         lay.addWidget(self.search)
         self.model = PandasModel()
-        self.proxy = _SortProxy()
+        self.proxy = _FilterProxy()
         self.proxy.setSourceModel(self.model)
         self.proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.proxy.setFilterKeyColumn(-1)
@@ -602,9 +664,41 @@ class TableChart(QtWidgets.QWidget):
         self.search.textChanged.connect(self.proxy.setFilterFixedString)
         self.view.clicked.connect(self._clicked)
 
+    def clear(self) -> None:
+        self.view.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        self.model.set_frame(pd.DataFrame())
+
     def set_frame(self, df: pd.DataFrame) -> None:
+        self.view.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         self.model.set_frame(df)
-        self.view.resizeColumnsToContents()
+        self._resize_columns_bounded(df)
+
+    def _resize_columns_bounded(self, df: pd.DataFrame) -> None:
+        if df is None or df.empty or df.shape[1] == 0:
+            return
+        if len(df) <= 200:
+            self.view.resizeColumnsToContents()
+            return
+        n = len(df)
+        sample_idx = np.unique(
+            np.concatenate([
+                np.arange(min(50, n)),
+                np.linspace(0, n - 1, 50, dtype=int),
+                np.arange(max(0, n - 50), n),
+            ])
+        )[:150]
+        hfm = QtGui.QFontMetrics(self.view.horizontalHeader().font())
+        cfm = self.view.fontMetrics()
+        for c_idx, col_name in enumerate(df.columns):
+            w = hfm.horizontalAdvance(str(col_name))
+            col_vals = df.iloc[sample_idx, c_idx]
+            for v in col_vals:
+                if isinstance(v, (float, np.floating)):
+                    txt = "n/a" if not math.isfinite(v) else f"{v:.4g}"
+                else:
+                    txt = str(v)
+                w = max(w, cfm.horizontalAdvance(txt))
+            self.view.setColumnWidth(c_idx, max(56, min(260, w + 24)))
 
     def _clicked(self, index) -> None:
         src = self.proxy.mapToSource(index)
