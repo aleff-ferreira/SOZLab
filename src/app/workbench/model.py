@@ -73,6 +73,7 @@ class ZoneSpec:
     cutoff_b: float = 3.5
     combine: str = "AND"
     probe_mode: str = "probe"
+    shell_mode: str = "radial"
 
     @property
     def is_defined(self) -> bool:
@@ -92,8 +93,10 @@ class ZoneSpec:
     def compile(self) -> Tuple[Dict[str, SelectionSpec], SOZDefinition]:
         sels = {"anchor": SelectionSpec(label="anchor", selection=self.anchor.strip(), updating=self.updating)}
         if self.shells:
-            radii = sorted(set([self.cutoff] + [float(s) for s in self.shells]))
-            node_a = SOZNode("shell", {"selection_label": "anchor", "cutoffs": radii, "unit": self.unit, "mode": "radial",
+            raw_radii = [float(self.cutoff)] + [float(s) for s in self.shells]
+            mode = (self.shell_mode or "radial").lower()
+            radii = raw_radii if mode == "chained" else sorted(set(raw_radii))
+            node_a = SOZNode("shell", {"selection_label": "anchor", "cutoffs": radii, "unit": self.unit, "mode": mode,
                                        "probe_mode": self.probe_mode})
         else:
             node_a = SOZNode("distance", {"selection_label": "anchor", "cutoff": self.cutoff, "unit": self.unit,
@@ -151,7 +154,7 @@ def build_project(inputs: InputConfig, solvent: SolventSpec, zone: ZoneSpec, run
     return ProjectConfig(
         inputs=inputs, solvent=solvent.to_config(), selections=sels, sozs=[soz] if zone.is_defined else [],
         analysis=analysis,
-        outputs=OutputConfig(output_dir=run.output_dir or default_output_dir(inputs.topology), write_per_frame=True,
+        outputs=OutputConfig(output_dir=run.output_dir or default_output_dir(inputs.topology), write_per_frame=run.write_per_frame,
                              report_format=run.report_format),
         density_maps=density_maps,
     )
@@ -160,4 +163,4 @@ def build_project(inputs: InputConfig, solvent: SolventSpec, zone: ZoneSpec, run
 def _species_selection(solvent: SolventSpec) -> str:
     names = " ".join(solvent.resnames)
     probe = solvent.probe_selection
-    return f"resname {names} and {probe}" if names else probe
+    return f"resname {names} and ({probe})" if names else probe

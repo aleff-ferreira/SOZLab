@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Callable, List, Optional, Sequence, Tuple
 
-from PyQt6 import QtCore, QtGui, QtWidgets
+from PyQt6 import QtCore, QtGui, QtWidgets, sip
 
 from app.workbench import icons
 from app.workbench.theme import Theme, polish, set_prop
@@ -228,6 +228,7 @@ class ParamField(QtWidgets.QWidget):
         super().__init__(parent)
         self._get, self._set, self._default = getter, setter, default
         self.control = control
+        self.setFocusProxy(control)
         self.label = make_label(label, "muted")
         lay = QtWidgets.QGridLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -479,6 +480,8 @@ class StatTile(QtWidgets.QFrame):
         self._decimals = decimals
         self._unit = unit
         self._value: Optional[float] = None
+        self._base_trust: Optional[str] = "ok"
+        self._stale: bool = False
         self._anim: Optional[QtCore.QVariantAnimation] = None
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(12, 9, 10, 10)
@@ -512,6 +515,30 @@ class StatTile(QtWidgets.QFrame):
             return f"{v:.3g}"
         return f"{v:.{self._decimals}g}"
 
+    def _apply_trust(self) -> None:
+        t = _theme()
+        if self._stale:
+            set_prop(self, "trust", "stale")
+            self.badge.setPixmap(icons.pixmap("alert", t.t["warn"], 16, 2.2))
+            self.badge.setToolTip("Settings changed since this run; results are stale.")
+            self.setStyleSheet(f"QFrame#Tile {{ border: 1px solid {t.t['warn']}; }}")
+            return
+        self.setStyleSheet("")
+        trust = self._base_trust
+        set_prop(self, "trust", trust or "ok")
+        name = {"warning": "alert", "caution": "alert", "ok": "check", "preview": "eye", None: "check"}.get(trust, "check")
+        color = {"warning": t.t["err"], "caution": t.t["warn"], "preview": t.t["ink3"]}.get(trust, t.t["ok"])
+        self.badge.setPixmap(icons.pixmap(name, color, 16, 2.2))
+        self.badge.setToolTip({"warning": "Do not use without fixing the cause (see Trust).",
+                               "caution": "Use with the stated caveat (see Trust).",
+                               "preview": "Live preview from sampled frames: run the analysis for the exact value.",
+                               None: "No caveats raised.",
+                               "ok": "No caveats raised."}.get(trust, ""))
+
+    def set_stale(self, stale: bool) -> None:
+        self._stale = bool(stale)
+        self._apply_trust()
+
     def set_value(self, value: Optional[float], error: Optional[float] = None, unit: Optional[str] = None,
                   trust: Optional[str] = None, note: str = "", animate: bool = True) -> None:
         if unit is not None:
@@ -524,13 +551,12 @@ class StatTile(QtWidgets.QFrame):
         else:
             self.sub.set_full_text("")
         self.note.set_full_text(note)
-        set_prop(self, "trust", trust or "ok")
-        name = {"warning": "alert", "caution": "alert", "ok": "check", "preview": "eye", None: "check"}.get(trust, "check")
-        color = {"warning": t.t["err"], "caution": t.t["warn"], "preview": t.t["ink3"]}.get(trust, t.t["ok"])
-        self.badge.setPixmap(icons.pixmap(name, color, 16, 2.2))
-        self.badge.setToolTip({"warning": "Do not use without fixing the cause (see Trust).",
-                               "caution": "Use with the stated caveat (see Trust).", "preview": "Live preview from sampled frames: run the analysis for the exact value.", None: "No caveats raised.",
-                               "ok": "No caveats raised."}.get(trust, ""))
+        if trust == "stale":
+            self._stale = True
+        else:
+            self._base_trust = trust
+            self._stale = False
+        self._apply_trust()
         if value is None or not math.isfinite(value):
             self.value_label.setText("n/a")
             self._value = None
@@ -554,6 +580,9 @@ class StatTile(QtWidgets.QFrame):
 
     def clear(self) -> None:
         self._value = None
+        self._base_trust = "ok"
+        self._stale = False
+        self.setStyleSheet("")
         self.value_label.setText("–")
         self.sub.set_full_text("")
         self.note.set_full_text("")
@@ -571,6 +600,7 @@ class Stepper(QtWidgets.QWidget):
         super().__init__(parent)
         self._steps = list(steps)
         self._state = {k: "todo" for k, _ in self._steps}
+        self._reasons: dict[str, str] = {k: "" for k, _ in self._steps}
         self._progress = 0.0
         self._hover = -1
         self._anim = QtCore.QVariantAnimation(self)
@@ -604,6 +634,9 @@ class Stepper(QtWidgets.QWidget):
                 self._anim.start()
         self.update()
 
+    def set_reason(self, key: str, reason: str) -> None:
+        self._reasons[key] = reason or ""
+
     def state(self, key: str) -> str:
         return self._state[key]
 
@@ -631,6 +664,7 @@ class Stepper(QtWidgets.QWidget):
         line = QtGui.QColor(t.t["line2"])
         accent = QtGui.QColor(t.t["accent"])
         solvent = QtGui.QColor(t.t["solvent"])
+        warn = QtGui.QColor(t.t["warn"])
         # connectors run only through the gaps between groups (never through a label), gradient shows progress
         for i in range(len(geo) - 1):
             x0, x1, y = geo[i]["x1"] + 8, geo[i + 1]["x0"] - 8, geo[i]["cy"]
@@ -655,6 +689,20 @@ class Stepper(QtWidgets.QWidget):
                 p.setPen(Qt.PenStyle.NoPen)
                 p.drawEllipse(QtCore.QPointF(cx, cy), r, r)
                 p.drawPixmap(QtCore.QRectF(cx - 7, cy - 7, 14, 14).toRect(), icons.pixmap("check", t.t["bg0"], 14, 3.0))
+                lbl_col = t.t["ink"]
+            elif st == "running":
+                halo = QtGui.QColor(solvent)
+                halo.setAlpha(60)
+                p.setBrush(halo)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.drawEllipse(QtCore.QPointF(cx, cy), r + 4, r + 4)
+                p.setBrush(accent)
+                p.setPen(QtGui.QPen(solvent, 2.0))
+                p.drawEllipse(QtCore.QPointF(cx, cy), r, r)
+                p.setPen(QtGui.QColor(t.t["accent_ink"]))
+                p.setFont(fnt)
+                p.drawText(QtCore.QRectF(cx - r, cy - r, 2 * r, 2 * r), Qt.AlignmentFlag.AlignCenter, str(i + 1))
+                lbl_col = t.t["ink"]
             elif st == "active":
                 halo = QtGui.QColor(accent)
                 halo.setAlpha(60)
@@ -666,14 +714,48 @@ class Stepper(QtWidgets.QWidget):
                 p.setPen(QtGui.QColor(t.t["accent_ink"]))
                 p.setFont(fnt)
                 p.drawText(QtCore.QRectF(cx - r, cy - r, 2 * r, 2 * r), Qt.AlignmentFlag.AlignCenter, str(i + 1))
-            else:
+                lbl_col = t.t["ink"]
+            elif st == "ready":
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(QtGui.QPen(QtGui.QColor(t.t["accent"] if hovered else t.t["line2"]), 1.6))
+                p.setPen(QtGui.QPen(QtGui.QColor(t.t["accent_hi"] if hovered else t.t["accent"]), 1.8))
                 p.drawEllipse(QtCore.QPointF(cx, cy), r, r)
-                p.setPen(QtGui.QColor(t.t["ink3"] if st != "blocked" else t.t["line2"]))
+                p.setPen(QtGui.QColor(t.t["accent"]))
                 p.setFont(fnt)
                 p.drawText(QtCore.QRectF(cx - r, cy - r, 2 * r, 2 * r), Qt.AlignmentFlag.AlignCenter, str(i + 1))
-            p.setPen(QtGui.QColor(t.t["ink"] if st in ("active", "done") else t.t["ink3"]))
+                lbl_col = t.t["ink"]
+            elif st == "stale":
+                fill = QtGui.QColor(warn)
+                fill.setAlpha(45)
+                p.setBrush(fill)
+                p.setPen(QtGui.QPen(warn, 1.8))
+                p.drawEllipse(QtCore.QPointF(cx, cy), r, r)
+                p.drawPixmap(QtCore.QRectF(cx - 6.5, cy - 6.5, 13, 13).toRect(), icons.pixmap("reset", t.t["warn"], 13, 2.2))
+                lbl_col = t.t["warn"]
+            elif st == "partial":
+                fill = QtGui.QColor(warn)
+                fill.setAlpha(28)
+                p.setBrush(fill)
+                p.setPen(QtGui.QPen(warn, 1.8, Qt.PenStyle.DashLine))
+                p.drawEllipse(QtCore.QPointF(cx, cy), r, r)
+                p.drawPixmap(QtCore.QRectF(cx - 6.5, cy - 6.5, 13, 13).toRect(), icons.pixmap("alert", t.t["warn"], 13, 2.2))
+                lbl_col = t.t["ink2"]
+            elif st == "blocked":
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QtGui.QPen(line, 1.4, Qt.PenStyle.DashLine))
+                p.drawEllipse(QtCore.QPointF(cx, cy), r, r)
+                p.setPen(line)
+                p.setFont(fnt)
+                p.drawText(QtCore.QRectF(cx - r, cy - r, 2 * r, 2 * r), Qt.AlignmentFlag.AlignCenter, str(i + 1))
+                lbl_col = t.t["ink3"]
+            else:  # pending / todo
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QtGui.QPen(line, 1.5))
+                p.drawEllipse(QtCore.QPointF(cx, cy), r, r)
+                p.setPen(QtGui.QColor(t.t["ink3"]))
+                p.setFont(fnt)
+                p.drawText(QtCore.QRectF(cx - r, cy - r, 2 * r, 2 * r), Qt.AlignmentFlag.AlignCenter, str(i + 1))
+                lbl_col = t.t["ink3"]
+            p.setPen(QtGui.QColor(lbl_col))
             p.setFont(fnt)
             p.drawText(QtCore.QPointF(g["lx"], cy + fm.ascent() / 2 - 1), label)
 
@@ -689,9 +771,20 @@ class Stepper(QtWidgets.QWidget):
         if i != self._hover:
             self._hover = i
             self.update()
+        if i >= 0:
+            key, label = self._steps[i]
+            st = self._state.get(key, "")
+            reason = self._reasons.get(key, "")
+            self.setToolTip(reason if reason else f"{label} (Ctrl+{i + 1})")
+            self.setCursor(Qt.CursorShape.ForbiddenCursor if st in ("blocked", "pending") else Qt.CursorShape.PointingHandCursor)
+        else:
+            self.setToolTip("")
+            self.setCursor(Qt.CursorShape.ArrowCursor)
 
     def leaveEvent(self, _):  # noqa: N802
         self._hover = -1
+        self.setToolTip("")
+        self.setCursor(Qt.CursorShape.ArrowCursor)
         self.update()
 
     def mousePressEvent(self, e):  # noqa: N802
@@ -807,7 +900,22 @@ class ToastHost(QtCore.QObject):
         self._parent = parent
         self._toasts: List[QtWidgets.QFrame] = []
 
+    def clear(self) -> None:
+        toasts = list(self._toasts)
+        self._toasts.clear()
+        for fr in toasts:
+            if not sip.isdeleted(fr):
+                for tm in fr.findChildren(QtCore.QTimer):
+                    tm.stop()
+                for an in fr.findChildren(QtCore.QAbstractAnimation):
+                    an.stop()
+                fr.hide()
+                fr.setParent(None)
+                fr.deleteLater()
+
     def show_message(self, text: str, kind: str = "info", ms: int = 4200) -> None:
+        if self._parent is None or sip.isdeleted(self._parent):
+            return
         t = _theme()
         frame = QtWidgets.QFrame(self._parent)
         frame.setObjectName("Plate")
@@ -823,32 +931,45 @@ class ToastHost(QtCore.QObject):
         lab.setMaximumWidth(t.px(520))
         lay.addWidget(lab)
         frame.adjustSize()
-        effect = QtWidgets.QGraphicsOpacityEffect(frame)
-        frame.setGraphicsEffect(effect)
         self._toasts.append(frame)
         self._layout()
         frame.show()
         frame.raise_()
-        fade_in = QtCore.QPropertyAnimation(effect, b"opacity", frame)
-        fade_in.setDuration(0 if t.reduce_motion else 200)
-        fade_in.setStartValue(0.0)
-        fade_in.setEndValue(1.0)
-        fade_in.start()
+        effect: Optional[QtWidgets.QGraphicsOpacityEffect] = None
+        if not t.reduce_motion:
+            effect = QtWidgets.QGraphicsOpacityEffect(frame)
+            frame.setGraphicsEffect(effect)
+            fade_in = QtCore.QPropertyAnimation(effect, b"opacity", frame)
+            fade_in.setDuration(200)
+            fade_in.setStartValue(0.0)
+            fade_in.setEndValue(1.0)
+            fade_in.start()
 
         def close():
+            if sip.isdeleted(self) or sip.isdeleted(frame) or self._parent is None or sip.isdeleted(self._parent):
+                return
+            if effect is None or sip.isdeleted(effect) or t.reduce_motion:
+                if frame in self._toasts:
+                    self._toasts.remove(frame)
+                frame.hide()
+                frame.deleteLater()
+                self._layout()
+                return
             try:
                 fade = QtCore.QPropertyAnimation(effect, b"opacity", frame)
             except RuntimeError:  # the window (and with it this toast) is already gone
                 return
-            fade.setDuration(0 if t.reduce_motion else 260)
+            fade.setDuration(260)
             fade.setStartValue(1.0)
             fade.setEndValue(0.0)
 
             def done():
-                if frame in self._toasts:
+                if not sip.isdeleted(self) and frame in self._toasts:
                     self._toasts.remove(frame)
-                frame.deleteLater()
-                self._layout()
+                if not sip.isdeleted(frame):
+                    frame.deleteLater()
+                if not sip.isdeleted(self):
+                    self._layout()
             fade.finished.connect(done)
             fade.start()
 
@@ -858,9 +979,13 @@ class ToastHost(QtCore.QObject):
         timer.start(ms)
 
     def _layout(self) -> None:
+        if self._parent is None or sip.isdeleted(self._parent):
+            return
         pw, ph = self._parent.width(), self._parent.height()
         y = ph - 24
-        for fr in reversed(self._toasts):
+        for fr in reversed(list(self._toasts)):
+            if sip.isdeleted(fr):
+                continue
             fr.adjustSize()
             y -= fr.height()
             fr.move(int((pw - fr.width()) / 2), y)

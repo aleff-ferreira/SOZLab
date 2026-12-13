@@ -141,6 +141,11 @@ def select_frames(
     the same thing in time using the midpoint boundaries of the sampled frames.
     """
     per_frame = per_frame.reset_index(drop=True)  # positional logic below must not depend on a filtered index
+    if per_frame.empty and len(per_frame.columns) == 0:
+        raise ValueError(
+            "per_frame data is empty (analysis was run with write_per_frame=False); "
+            "re-run with per-frame output enabled to extract frames."
+        )
     metric, op, threshold = parse_rule(rule)
     if metric not in per_frame.columns:
         if metric == "occupancy_fraction":
@@ -392,7 +397,19 @@ def extract_from_results(
     name = soz or soz_dirs[0]
     if name not in soz_dirs:
         raise ValueError(f"SOZ '{name}' not found in {results_dir} (available: {', '.join(soz_dirs)})")
-    per_frame = pd.read_csv(os.path.join(results_dir, f"soz_{name}", "per_frame.csv"))
+    per_frame_path = os.path.join(results_dir, f"soz_{name}", "per_frame.csv")
+    try:
+        per_frame = pd.read_csv(per_frame_path)
+    except pd.errors.EmptyDataError as exc:
+        raise ValueError(
+            "per_frame.csv is empty (analysis was run with write_per_frame=False); "
+            "re-run with per-frame output enabled to extract frames."
+        ) from exc
+    if per_frame.empty and "n_solvent" not in per_frame.columns:
+        raise ValueError(
+            "per_frame.csv is empty (analysis was run with write_per_frame=False); "
+            "re-run with per-frame output enabled to extract frames."
+        )
     inputs = prov.get("inputs") or {}
     topo_rec = (inputs.get("topology") or {}).get("path")
     traj_rec = (inputs.get("trajectory") or {}).get("path")

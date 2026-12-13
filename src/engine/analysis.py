@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 import warnings as pywarnings
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
@@ -60,6 +61,7 @@ except Exception:  # pragma: no cover - optional dependency in practice
 
 
 ProgressCallback = Callable[[int, int, str], None]
+LiveMetricsCallback = Callable[[Dict[str, object]], None]
 PROGRESS_RESERVE_UNITS = 2
 STRIDE_MULTIPLIERS = (2, 4)
 
@@ -164,6 +166,9 @@ class SOZAnalysisEngine:
         logger: Optional[logging.Logger] = None,
         command_line: Optional[str] = None,
         use_cache: bool = True,
+        metrics_cb: Optional[LiveMetricsCallback] = None,
+        metrics_interval_s: float = 0.15,
+        write_density_to_output: bool = True,
     ) -> AnalysisResult:
         project = self.project
         options = project.analysis
@@ -282,15 +287,61 @@ class SOZAnalysisEngine:
                 if options.store_min_distances:
                     mind_rows[soz.name].append(rec.min_dist.get(soz.name, {}))
 
+        t_frames_start = time.perf_counter()
+        last_metrics_t = 0.0
+        primary_acc = accs[project.sozs[0].name] if project.sozs else None
+
+        def _emit_metrics(done: int, total: int, force: bool = False) -> None:
+            nonlocal last_metrics_t
+            if metrics_cb is None or done <= 0:
+                return
+            now = time.perf_counter()
+            if not force and last_metrics_t > 0.0 and (now - last_metrics_t) < metrics_interval_s:
+                return
+            last_metrics_t = now
+            elapsed = max(now - t_frames_start, 1e-6)
+            rate_fps = float(done / elapsed)
+            eta_s = float((total - done) / rate_fps) if rate_fps > 0 else None
+            if primary_acc is not None and primary_acc.n_solvent:
+                n_vals = primary_acc.n_solvent
+                t_vals = primary_acc.frame_times
+                m = len(n_vals)
+                mean_occ = float(sum(n_vals) / m)
+                if m <= 200:
+                    sample_idx = range(m)
+                else:
+                    sample_idx = np.linspace(0, m - 1, 200, dtype=int).tolist()
+                occ_sample = {
+                    "times": [float(t_vals[i]) for i in sample_idx],
+                    "n": [int(n_vals[i]) for i in sample_idx],
+                }
+            else:
+                mean_occ = float("nan")
+                occ_sample = {"times": [], "n": []}
+            metrics_cb({
+                "done": int(done),
+                "total": int(total),
+                "frames_done": int(done),
+                "rate_fps": rate_fps,
+                "eta_s": eta_s,
+                "mean_occ": mean_occ,
+                "occ_series_sample": occ_sample,
+            })
+
         def frame_progress(done: int, total: int) -> None:
             emit(f"Per-frame SOZ evaluation ({done}/{total} frames)", 3 + done)
+            _emit_metrics(done, total, force=(done == total))
 
         run_info = run_frames(
             project, evaluator, list(frame_indices), workers_req, consume,
             progress=frame_progress, cancel=cancel_flag, parallel_min_seconds=options.parallel_min_seconds,
         )
         cancelled = run_info.cancelled
+        if not cancelled and cancel_flag and cancel_flag():
+            cancelled = True
         n_done = len(frames_seen)
+        if cancelled and n_done > 0:
+            _emit_metrics(n_done, total_frames, force=True)
         if logger:
             logger.info(
                 "Frame evaluation: %s (workers requested=%s used=%d) %d/%d frames in %.2fs - %s",
@@ -334,7 +385,11 @@ class SOZAnalysisEngine:
                         [per_frame.reset_index(drop=True), min_df.drop(columns=["frame", "time"]).reset_index(drop=True)],
                         axis=1,
                     )
-            sens = _stride_sensitivity(soz.name, summary, light, timing, gap, n_blocks, gap_time)
+            if cancelled or (cancel_flag and cancel_flag()):
+                cancelled = True
+                sens = []
+            else:
+                sens = _stride_sensitivity(soz.name, summary, light, timing, gap, n_blocks, gap_time)
             summary["stride_sensitivity"] = sens
             summary["tau_extrapolation"] = _extrapolate_tau(sens)
             summary["gap_tolerance_samples"] = summary["residence"]["gap_tolerance_samples"]
@@ -375,6 +430,8 @@ class SOZAnalysisEngine:
 
         # ---- density maps --------------------------------------------------------------------------------
         density_results: Dict[str, DensityMapResult] = {}
+        if not cancelled and cancel_flag and cancel_flag():
+            cancelled = True
         if density_cfgs and not cancelled:
             def density_progress(base: int, window: int):
                 def _cb(done: int, total: int) -> None:
@@ -389,6 +446,7 @@ class SOZAnalysisEngine:
                         universe, cfg, options, project.outputs.output_dir, logger, project.inputs,
                         provenance["inputs"], workers, density_progress(base_units, win), cancel_flag,
                         use_cache=use_cache, parallel_min_seconds=options.parallel_min_seconds,
+                        write_outputs=write_density_to_output,
                     )
                 except InterruptedError:
                     cancelled = True
@@ -754,7 +812,7 @@ def _legacy_density(universe: mda.Universe, cfg: DensityMapConfig, window: range
 
 
 def _run_one_density(universe, cfg, options, output_dir, logger, inputs, inputs_fp, workers, progress, cancel,
-                     use_cache=True, parallel_min_seconds=10.0) -> Optional[DensityMapResult]:
+                     use_cache=True, parallel_min_seconds=10.0, write_outputs=True) -> Optional[DensityMapResult]:
     policy = getattr(cfg, "conditioning_policy", "strict")
     warnings_list: List[str] = []
     msg = density_conditioning_issue(cfg)
@@ -770,7 +828,8 @@ def _run_one_density(universe, cfg, options, output_dir, logger, inputs, inputs_
     if len(window) == 0:
         raise ValueError(f"Density map '{cfg.name}': no frames in the window")
     density_dir = os.path.join(output_dir, f"density_map_{cfg.name}")
-    os.makedirs(density_dir, exist_ok=True)
+    if write_outputs:
+        os.makedirs(density_dir, exist_ok=True)
     key = _density_cache_key(cfg, window, inputs_fp)
     cache_info = {"hit": False, "reason": "caching disabled"}
     result = None
@@ -790,14 +849,16 @@ def _run_one_density(universe, cfg, options, output_dir, logger, inputs, inputs_
             if progress:
                 progress(1, 1)
         else:
-            result = run_solute_density(universe, cfg, options, output_dir, inputs, workers=workers, progress=progress,
-                                        cancel=cancel, parallel_min_seconds=parallel_min_seconds)
+            result = run_solute_density(universe, cfg, options, output_dir if write_outputs else "", inputs,
+                                        workers=workers, progress=progress, cancel=cancel,
+                                        parallel_min_seconds=parallel_min_seconds)
             result.metadata["analysis_warnings"] = _dedupe(warnings_list + list(result.metadata.get("analysis_warnings", [])))
         result.metadata["name"] = cfg.name
     result.metadata["cache"] = cache_info
-    write_density_outputs(result, cfg, output_dir)
-    if use_cache and not cache_info["hit"]:
-        _store_density_cache(density_dir, key, result)
+    if write_outputs:
+        write_density_outputs(result, cfg, output_dir)
+        if use_cache and not cache_info["hit"]:
+            _store_density_cache(density_dir, key, result)
     return result
 
 

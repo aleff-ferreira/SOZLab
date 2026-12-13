@@ -309,11 +309,32 @@ def distance_resindices(
 # --------------------------------------------------------------------------- species detection
 _WATER_NAME_PREFIXES = ("O", "H", "D")
 _VIRTUAL_PREFIXES = ("M", "EP", "LP", "DUM")
+_SINGLE_ATOM_WATER_RESNAMES = frozenset({
+    "SOL", "WAT", "HOH", "DOD", "H2O", "OH2", "TIP3", "TP3", "T3P",
+    "TIP4", "T4P", "TIP5", "T5P", "SPC", "SPCE", "OPC", "W", "PW",
+})
+_SINGLE_ATOM_WATER_ATOMS = frozenset({"O", "OW", "OH2", "OW1", "OT", "OH", "W"})
+_UNAMBIGUOUS_WATER_OXYGEN_NAMES = frozenset({"OW", "OH2", "OW1"})
 
 
-def _classify_residue(atom_names: Sequence[str], elements: Optional[Sequence[str]]) -> str:
+def _classify_residue(
+    atom_names: Sequence[str],
+    elements: Optional[Sequence[str]],
+    resname: Optional[str] = None,
+) -> str:
     n = len(atom_names)
     if n == 1:
+        nm = str(atom_names[0]).strip().upper()
+        el = (
+            str(elements[0]).strip().upper()
+            if (elements is not None and len(elements) == 1 and str(elements[0]).strip())
+            else ""
+        )
+        rn = (resname or "").strip().upper()
+        if rn in _SINGLE_ATOM_WATER_RESNAMES and (el == "O" or nm in _SINGLE_ATOM_WATER_ATOMS):
+            return "water"
+        if not rn and (el == "O" or nm in _UNAMBIGUOUS_WATER_OXYGEN_NAMES):
+            return "water"
         return "ion"
     names = [str(a).strip().upper() for a in atom_names]
     if elements is not None and all(str(e).strip() for e in elements):
@@ -332,7 +353,8 @@ def detect_solvent_species(universe: mda.Universe, max_species: int = 40) -> Lis
 
     Residue names are unreliable (``TIP3``, ``TP3``, ``T3P``, ``SPC``, ``OPC``, ``HOH`` ...);
     composition is not. A residue is water-like when it has exactly one O and two H(D) atoms
-    (plus optional virtual sites), as in 3-, 4- and 5-site rigid models.
+    (plus optional virtual sites), as in 3-, 4- and 5-site rigid models, or is a single-atom
+    water/coarse-grained water site (e.g. ``SOL``/``OW``, crystal ``HOH``/``O``).
     """
     out: List[Dict[str, object]] = []
     resnames = np.asarray(universe.residues.resnames).astype(str)
@@ -342,7 +364,7 @@ def detect_solvent_species(universe: mda.Universe, max_species: int = 40) -> Lis
         residue = universe.residues[int(first)]
         atoms = residue.atoms
         elems = list(atoms.elements) if has_elements else None
-        kind = _classify_residue(list(atoms.names), elems)
+        kind = _classify_residue(list(atoms.names), elems, resname=str(name))
         if kind == "other" and len(atoms) > 40:
             continue  # polymer residues are not solvent candidates
         out.append(

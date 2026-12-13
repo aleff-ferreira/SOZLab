@@ -273,16 +273,25 @@ def write_json_atomic(path: str | os.PathLike, payload: Any, **dump_kwargs) -> N
     os.replace(tmp, p)
 
 
-def output_manifest(directory: str | os.PathLike, exclude: Iterable[str] = ("manifest.json",)) -> Dict[str, Any]:
+def output_manifest(
+    directory: str | os.PathLike,
+    exclude: Iterable[str] = ("manifest.json",),
+    exclude_dirs: Iterable[str] = (),
+) -> Dict[str, Any]:
     """SHA-256 and size of every file under ``directory`` so an export can verify itself."""
     root = Path(directory)
     skip = set(exclude)
+    skip_dirs = set(exclude_dirs)
     files: Dict[str, Any] = {}
     for p in sorted(root.rglob("*")):
-        if p.is_file() and p.name not in skip and not p.name.endswith(".tmp"):
-            h = hashlib.sha256()
-            with open(p, "rb") as handle:
-                for block in iter(lambda: handle.read(_CHUNK), b""):
-                    h.update(block)
-            files[p.relative_to(root).as_posix()] = {"size": p.stat().st_size, "sha256": h.hexdigest()}
+        if not p.is_file() or p.name in skip or p.name.endswith(".tmp"):
+            continue
+        rel = p.relative_to(root)
+        if skip_dirs and len(rel.parts) > 1 and rel.parts[0] in skip_dirs:
+            continue
+        h = hashlib.sha256()
+        with open(p, "rb") as handle:
+            for block in iter(lambda: handle.read(_CHUNK), b""):
+                h.update(block)
+        files[rel.as_posix()] = {"size": p.stat().st_size, "sha256": h.hexdigest()}
     return {"schema_version": SCHEMA_VERSION, "files": files}

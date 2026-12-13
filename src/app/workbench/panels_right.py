@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import os
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 import numpy as np
 from PyQt6 import QtCore, QtGui, QtWidgets
@@ -13,6 +13,9 @@ from app.workbench.panels_left import IssueList
 from app.workbench.session import Issue, Session, Snapshot
 from app.workbench.theme import Theme, set_prop
 from app.workbench.widgets import Card, Chip, DefinitionPopup, FlowLayout, Segmented, make_label, dispose
+
+if TYPE_CHECKING:
+    from engine.analysis import AnalysisResult
 
 Qt = QtCore.Qt
 
@@ -65,6 +68,8 @@ class TrustPanel(QtWidgets.QWidget):
         lay.addStretch(1)
         session.issuesChanged.connect(lambda *_: self.refresh())
         session.resultReady.connect(lambda *_: self.refresh())
+        session.runCancelled.connect(lambda *_: self.refresh())
+        session.inputsChanged.connect(lambda *_: self.refresh())
         self.refresh()
 
     def _show(self, key: str, anchor: QtWidgets.QWidget) -> None:
@@ -122,6 +127,11 @@ class HistoryPanel(QtWidgets.QWidget):
         lay.addWidget(self.empty)
         lay.addStretch(1)
         session.snapshotsChanged.connect(self.refresh)
+        session.inputsChanged.connect(self._on_inputs_changed)
+        self.refresh()
+
+    def _on_inputs_changed(self) -> None:
+        self._cmp = None
         self.refresh()
 
     def refresh(self) -> None:
@@ -215,6 +225,11 @@ class ExportPanel(QtWidgets.QWidget):
         self.session = session
         self._busy = False
         self._last_dir: Optional[str] = None
+        self._last_export_dir: Optional[str] = None
+        self._export_dirs: Dict[int, Tuple[AnalysisResult, str]] = {}
+        self._extract_dirs: Dict[int, Tuple[AnalysisResult, str]] = {}
+        self._pending_export_result: Optional[object] = None
+        self._pending_extract_result: Optional[object] = None
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
@@ -253,8 +268,10 @@ class ExportPanel(QtWidgets.QWidget):
         self.verify_btn = QtWidgets.QPushButton("Verify files")
         set_prop(self.verify_btn, "variant", "ghost")
         self.verify_btn.setIcon(icons.icon("shield", _t().t["ink2"], 16))
-        self.verify_btn.setToolTip("Re-hash every exported file against manifest.json")
+        self.verify_btn.setToolTip("Re-hash every exported file against manifest.json and verify input files")
         self.verify_btn.clicked.connect(self._verify)
+        self.verify_btn.setVisible(False)
+        self.verify_btn.setEnabled(False)
         self.links_host = QtWidgets.QWidget()
         links = FlowLayout(self.links_host, 0, 6, 6)
         links.addWidget(self.open_btn)
@@ -311,34 +328,121 @@ class ExportPanel(QtWidgets.QWidget):
         for w in (self.rule, self.n, self.min_run, self.gap):
             sig = w.currentIndexChanged if isinstance(w, QtWidgets.QComboBox) else w.valueChanged
             sig.connect(lambda *_: self._refresh_preview())
+        session.inputsChanged.connect(self._on_inputs_changed)
         session.resultReady.connect(self._on_result)
+        session.runCancelled.connect(lambda *_: self._on_result(self.session.result))
+        session.stateChanged.connect(self._sync_state)
         session.taskProgress.connect(self._on_progress)
         session.taskDone.connect(self._on_done)
         session.taskFailed.connect(self._on_failed)
+        session.taskSuperseded.connect(self._on_task_superseded)
         session.settingsChanged.connect(self._sync_folder)
         self._on_result(None)
 
     # ------------------------------------------------------------------------------------ helpers
+    def _on_inputs_changed(self) -> None:
+        self._last_dir = None
+        self._last_export_dir = None
+        self._export_dirs.clear()
+        self._extract_dirs.clear()
+        self._pending_export_result = None
+        self._pending_extract_result = None
+        self._set_busy(False)
+        self.links_host.hide()
+        self.verify_btn.setVisible(False)
+        self.verify_btn.setEnabled(False)
+        self.ext_status.setText("")
+        self.preview.setText("")
+        self.exp_status.setText("Run the analysis first; there is nothing to save yet.")
+        self._sync_folder()
+
+    def _on_task_superseded(self) -> None:
+        self._pending_export_result = None
+        self._pending_extract_result = None
+        self._set_busy(False)
+        if self.exp_status.text() in ("Writing…", "Writing data…", "Writing data and report…"):
+            self.exp_status.setText("")
+        if self.ext_status.text().startswith("Verifying the inputs"):
+            self.ext_status.setText("")
+        self._sync_state()
+
+    def _dirs_for(self, res) -> Tuple[Optional[str], Optional[str]]:
+        if res is None:
+            return None, None
+        rid = id(res)
+        exp_entry = self._export_dirs.get(rid)
+        ext_entry = self._extract_dirs.get(rid)
+        cur_exp = exp_entry[1] if exp_entry is not None and exp_entry[0] is res else None
+        cur_ext = ext_entry[1] if ext_entry is not None and ext_entry[0] is res else None
+        return cur_exp, cur_ext
+
+    def _sync_result_dirs(self) -> Tuple[Optional[str], Optional[str]]:
+        cur_exp, cur_ext = self._dirs_for(self.session.result)
+        self._last_export_dir = cur_exp
+        self._last_dir = cur_exp or cur_ext
+        has_export = bool(cur_exp)
+        self.verify_btn.setVisible(has_export)
+        self.verify_btn.setEnabled(has_export and not self._busy and not self.session.running)
+        self.links_host.setVisible(bool(cur_exp or cur_ext))
+        return cur_exp, cur_ext
+
     def _sync_folder(self) -> None:
         if not self.folder.hasFocus() and self.session.run.output_dir:
             self.folder.setText(self.session.run.output_dir)
 
+    def _sync_state(self) -> None:
+        has = self.session.result is not None
+        active = has and not self._busy and not self.session.running
+        for w in (self.save_data, self.save_report, self.rule, self.n, self.min_run, self.gap, self.fmt, self.folder):
+            w.setEnabled(active)
+        cur_exp, _cur_ext = self._sync_result_dirs()
+        if not has:
+            self.extract_btn.setEnabled(False)
+            self.preview.setText("")
+            self.exp_status.setText("Run the analysis first; there is nothing to save yet.")
+            return
+        if self.session.running:
+            self.extract_btn.setEnabled(False)
+            return
+        cur = self.exp_status.text()
+        if self.session.is_stale():
+            if "✓" not in cur and "✗" not in cur and "cancelled" not in cur.lower():
+                self.exp_status.setText("Results are stale (settings changed since last run).")
+        elif not getattr(self.session.result, "complete", True):
+            if "✓" not in cur and "✗" not in cur and "cancelled" not in cur.lower():
+                self.exp_status.setText("Results are partial (cancelled mid-run); export writes to a partial/ subfolder.")
+        elif self.session.exported and not self.session.is_stale() and cur_exp:
+            if "✓" not in cur and "✗" not in cur:
+                self.exp_status.setText(f"✓ Saved to {cur_exp}")
+        elif cur in (
+            "Results are stale (settings changed since last run).",
+            "Results are partial (cancelled mid-run); export writes to a partial/ subfolder.",
+        ):
+            self.exp_status.setText("")
+        self._refresh_preview()
+
     def _on_result(self, result) -> None:
         has = self.session.result is not None
+        active = has and not self._busy and not self.session.running
         for w in (self.save_data, self.save_report, self.extract_btn, self.rule, self.n, self.min_run, self.gap, self.fmt, self.folder):
-            w.setEnabled(has and not self._busy)
+            w.setEnabled(active)
         if not has:
+            self._sync_result_dirs()
             self.exp_status.setText("Run the analysis first; there is nothing to save yet.")
+            self.ext_status.setText("")
             self.preview.setText("")
             return
         self.exp_status.setText("")
+        _cur_exp, cur_ext = self._dirs_for(self.session.result)
+        if not self._busy:
+            self.ext_status.setText(f"✓ Written to {cur_ext}" if cur_ext else "")
         self._sync_folder()
         if self.session.result is not None:
             name = next(iter(self.session.result.soz_results))
             nmax = int(self.session.result.soz_results[name].summary.get("max_n_solvent", 1))
             self.n.setMaximum(max(nmax, 1))
             self.n.setValue(min(max(1, int(round(self.session.result.soz_results[name].summary["mean_n_solvent"]))), nmax))
-        self._refresh_preview()
+        self._sync_state()
 
     def _rule(self) -> str:
         return self.rule.currentData().format(n=self.n.value())
@@ -351,7 +455,7 @@ class ExportPanel(QtWidgets.QWidget):
             n, tot = len(sel.frame_indices), sel.params["total_frames"]
             self.preview.setText(f"<b>{n}</b> of {tot} analysed frames match" + ("" if n else " — loosen the rule"))
             self.preview.setTextFormat(Qt.TextFormat.RichText)
-            self.extract_btn.setEnabled(n > 0 and not self._busy)
+            self.extract_btn.setEnabled(n > 0 and not self._busy and not self.session.running)
         except Exception as exc:
             self.preview.setText(str(exc))
             self.extract_btn.setEnabled(False)
@@ -366,8 +470,13 @@ class ExportPanel(QtWidgets.QWidget):
         self.progress.setVisible(busy)
         if busy:
             self.progress.setRange(0, 0)
+        else:
+            self.progress.setRange(0, 1)
+            self.progress.setValue(0)
+        can_act = not busy and self.session.result is not None and not self.session.running
         for w in (self.save_data, self.save_report, self.extract_btn):
-            w.setEnabled(not busy and self.session.result is not None)
+            w.setEnabled(can_act)
+        self.verify_btn.setEnabled(bool(self._last_export_dir) and not busy and not self.session.running)
 
     # ------------------------------------------------------------------------------------ actions
     def _export(self, with_report: bool) -> None:
@@ -375,36 +484,104 @@ class ExportPanel(QtWidgets.QWidget):
         if not directory:
             self.exp_status.setText("Choose an output folder first.")
             return
-        if os.path.isfile(os.path.join(directory, "manifest.json")):
-            ans = QtWidgets.QMessageBox.question(self, "Replace earlier results?",
-                                                 f"{directory}\ncontains results from an earlier run. They will be replaced by this run's results.")
+        if self.session.tasks.running:
+            self.session.message.emit("Another task is still running.", "warn")
+            return
+        if self.session.is_stale():
+            ans = QtWidgets.QMessageBox.question(
+                self,
+                "Export stale results?",
+                "Settings have changed since this run finished. The exported numbers reflect the previous settings, "
+                "not the current ones.\n\nExport anyway?",
+            )
+            if ans != QtWidgets.QMessageBox.StandardButton.Yes:
+                self.exp_status.setText("Export cancelled (results are stale — run again to update).")
+                return
+        is_partial = not getattr(self.session.result, "complete", True)
+        if is_partial:
+            ans = QtWidgets.QMessageBox.question(
+                self,
+                "Export partial results?",
+                "This run was cancelled before finishing. Partial results will be isolated under a partial/ subfolder.\n\n"
+                "Export anyway?",
+            )
+            if ans != QtWidgets.QMessageBox.StandardButton.Yes:
+                self.exp_status.setText("Export cancelled (partial results).")
+                return
+        manifest_dir = os.path.join(directory, "partial") if is_partial else directory
+        if os.path.isfile(os.path.join(manifest_dir, "manifest.json")):
+            ans = QtWidgets.QMessageBox.question(
+                self,
+                "Replace earlier results?",
+                f"{manifest_dir}\ncontains results from an earlier run. They will be replaced by this run's results.",
+            )
             if ans != QtWidgets.QMessageBox.StandardButton.Yes:
                 return
-        self.exp_status.setText("Writing…")
-        self._set_busy(True)
-        (self.session.export_report if with_report else self.session.export_data)(directory)
+        expected_result = self.session.result
+        started = (self.session.export_report if with_report else self.session.export_data)(directory)
+        if started:
+            self._pending_export_result = expected_result
+            self.exp_status.setText("Writing…")
+            self._set_busy(True)
 
     def _extract(self) -> None:
+        if self.session.tasks.running:
+            self.session.message.emit("Another task is still running.", "warn")
+            return
+        expected_result = self.session.result
         directory = os.path.join(self.folder.text().strip() or self.session.run.output_dir, "extracted")
-        self.ext_status.setText("Verifying the inputs and writing frames…")
-        self._set_busy(True)
-        self.session.extract_frames(self._rule(), directory, self.fmt.currentData(), self.min_run.value(), self.gap.value())
+        started = self.session.extract_frames(self._rule(), directory, self.fmt.currentData(), self.min_run.value(), self.gap.value())
+        if started:
+            self._pending_extract_result = expected_result
+            self.ext_status.setText("Verifying the inputs and writing frames…")
+            self._set_busy(True)
 
     def _verify(self) -> None:
-        if not self._last_dir:
+        target = self._last_export_dir
+        if not target:
+            if self._last_dir:
+                self.exp_status.setText("Save data or a report first before verifying exported files.")
             return
+        import json
         from engine.export import verify_export
+        from engine.provenance import verify_inputs
 
         try:
-            problems = verify_export(self._last_dir)
+            problems = list(verify_export(target))
+            prov_path = os.path.join(target, "provenance.json")
+            if not os.path.isfile(prov_path):
+                problems.append("missing: provenance.json")
+            else:
+                with open(prov_path, encoding="utf-8") as fh:
+                    prov = json.load(fh)
+                diffs = verify_inputs(prov.get("inputs", {}))
+                problems.extend(f"input changed: {d}" for d in diffs)
         except Exception as exc:
             self.exp_status.setText(f"Could not verify: {exc}")
             return
-        self.exp_status.setText("✓ Every file matches manifest.json." if not problems else "✗ " + "; ".join(problems[:5]))
+        self.exp_status.setText(
+            "✓ Every exported file matches manifest.json and input files are unchanged."
+            if not problems
+            else "✗ " + "; ".join(problems[:5])
+        )
 
     # ------------------------------------------------------------------------------------ task signals
     def _on_progress(self, name: str, cur: int, tot: int, msg: str) -> None:
-        if name in ("export_data", "export_report", "extract") and tot > 0:
+        if name not in ("export_data", "export_report", "extract"):
+            return
+        if (
+            name in ("export_data", "export_report")
+            and self._pending_export_result is not None
+            and self._pending_export_result is not self.session.result
+        ):
+            return
+        if (
+            name == "extract"
+            and self._pending_extract_result is not None
+            and self._pending_extract_result is not self.session.result
+        ):
+            return
+        if tot > 0:
             self.progress.setRange(0, tot)
             self.progress.setValue(cur)
         (self.ext_status if name == "extract" else self.exp_status).setText(msg)
@@ -412,23 +589,63 @@ class ExportPanel(QtWidgets.QWidget):
     def _on_done(self, name: str, result) -> None:
         if name not in ("export_data", "export_report", "extract"):
             return
-        self._set_busy(False)
-        self._refresh_preview()
         if name == "extract":
+            pending_ext = self._pending_extract_result
+            self._pending_extract_result = None
+            self._set_busy(False)
+            target_res = pending_ext if pending_ext is not None else self.session.result
             paths = [v for v in (result or {}).values() if isinstance(v, str)]
             where = os.path.dirname(paths[0]) if paths else ""
+            if target_res is not None and where:
+                self._extract_dirs[id(target_res)] = (target_res, where)
+            if target_res is not self.session.result:
+                if self.ext_status.text().startswith("Verifying the inputs"):
+                    self.ext_status.setText("")
+                self._sync_state()
+                return
             self.ext_status.setText(f"✓ Written to {where}" if where else "✓ Done")
-            self._last_dir = where or self._last_dir
         else:
+            pending_res = self._pending_export_result
+            self._pending_export_result = None
+            self._set_busy(False)
+            target_res = pending_res if pending_res is not None else self.session.result
             out = result["output_dir"] if isinstance(result, dict) else (os.path.dirname(os.path.dirname(result)) if isinstance(result, str) else "")
-            self._last_dir = out if isinstance(result, dict) else (self.folder.text().strip() or out)
-            self.exp_status.setText(f"✓ Saved to {self._last_dir}")
-            self.session.exported = True
-            self.session.stepsChanged.emit()
-        self.links_host.setVisible(bool(self._last_dir))
+            export_dir = out or self.folder.text().strip()
+            if target_res is not None and export_dir:
+                self._export_dirs[id(target_res)] = (target_res, export_dir)
+            if target_res is not self.session.result:
+                if self.exp_status.text() in ("Writing…", "Writing data…", "Writing data and report…"):
+                    self.exp_status.setText("")
+                self._sync_state()
+                return
+            if export_dir:
+                self._last_export_dir = export_dir
+                self._last_dir = export_dir
+            self.exp_status.setText(f"✓ Saved to {self._last_export_dir}")
+        self._sync_state()
 
     def _on_failed(self, name: str, msg: str) -> None:
         if name not in ("export_data", "export_report", "extract"):
             return
+        if name == "extract":
+            pending_ext = self._pending_extract_result
+            self._pending_extract_result = None
+            self._set_busy(False)
+            if pending_ext is not None and pending_ext is not self.session.result:
+                if self.ext_status.text().startswith("Verifying the inputs"):
+                    self.ext_status.setText("")
+                self._sync_state()
+                return
+            self.ext_status.setText(f"✗ {msg}")
+            self._sync_state()
+            return
+        pending_res = self._pending_export_result
+        self._pending_export_result = None
         self._set_busy(False)
-        (self.ext_status if name == "extract" else self.exp_status).setText(f"✗ {msg}")
+        if pending_res is not None and pending_res is not self.session.result:
+            if self.exp_status.text() in ("Writing…", "Writing data…", "Writing data and report…"):
+                self.exp_status.setText("")
+            self._sync_state()
+            return
+        self.exp_status.setText(f"✗ {msg}")
+        self._sync_state()

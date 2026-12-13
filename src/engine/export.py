@@ -46,6 +46,18 @@ def _write_dataframe(df: pd.DataFrame, path_csv: str, write_parquet: bool) -> No
         _atomic_replace(temp_parquet, parquet_path)
 
 
+_ISOLATED_SUBDIRS = ("partial", "extracted")
+
+
+def _manifest_exclude_dirs(output_dir: str) -> tuple[str, ...]:
+    name = os.path.basename(os.path.abspath(output_dir))
+    if name == "partial":
+        return ("extracted",)
+    if name == "extracted":
+        return ()
+    return _ISOLATED_SUBDIRS
+
+
 def export_results(
     result: AnalysisResult,
     project: ProjectConfig,
@@ -121,7 +133,7 @@ def export_results(
     if include_report:
         from engine.report import generate_report
         paths["report"] = generate_report(result, project, command_line=command_line)
-    manifest = output_manifest(output_dir)
+    manifest = output_manifest(output_dir, exclude_dirs=_manifest_exclude_dirs(output_dir))
     manifest["run_id"] = provenance.get("run_id")
     stale = _stale_entries(output_dir, set(result.soz_results), set(result.density_results))
     if stale:
@@ -148,7 +160,7 @@ def verify_export(output_dir: str) -> List[str]:
     """Return differences between ``manifest.json`` and the files now on disk (empty = intact)."""
     with open(os.path.join(output_dir, "manifest.json"), "r", encoding="utf-8") as handle:
         recorded = json.load(handle)["files"]
-    current = output_manifest(output_dir)["files"]
+    current = output_manifest(output_dir, exclude_dirs=_manifest_exclude_dirs(output_dir))["files"]
     problems: List[str] = []
     for rel, info in recorded.items():
         now = current.get(rel)

@@ -33,7 +33,9 @@ from engine.units import to_internal_length
 log = logging.getLogger("sozlab")
 
 #: Frames per task handed to a worker process. Small enough for responsive cancel/progress.
-DEFAULT_CHUNK = 24
+DEFAULT_CHUNK = 12
+#: Maximum auto-selected worker processes; avoids multi-GB spawn overhead on high-core hosts.
+DEFAULT_AUTO_WORKERS_CAP = 8
 
 
 @dataclass
@@ -129,23 +131,35 @@ class FrameEvaluator:
 
 
 # ------------------------------------------------------------------ worker-process plumbing
-_WORKER: Dict[str, FrameEvaluator] = {}
+_WORKER: Dict[str, object] = {}
 
 
-def _init_worker(project_payload: dict) -> None:
+def _init_worker(project_payload: dict, cancel_event=None) -> None:
+    _WORKER["cancel"] = cancel_event
+    if cancel_event is not None and cancel_event.is_set():
+        _WORKER["ev"] = None
+        return
     project = ProjectConfig.from_dict(project_payload)
     _WORKER["ev"] = FrameEvaluator(project)
 
 
-def _eval_chunk(chunk: Sequence[Tuple[int, int]]) -> List[FrameRecord]:
-    ev = _WORKER["ev"]
-    return [ev.evaluate(s, f) for s, f in chunk]
+def _eval_chunk(chunk: Sequence[Tuple[int, int]]) -> Tuple[List[FrameRecord], bool]:
+    ev = _WORKER.get("ev")
+    cancel_ev = _WORKER.get("cancel")
+    if ev is None or (cancel_ev is not None and cancel_ev.is_set()):
+        return [], True
+    out: List[FrameRecord] = []
+    for s, f in chunk:
+        if cancel_ev is not None and cancel_ev.is_set():
+            return out, True
+        out.append(ev.evaluate(s, f))  # type: ignore[union-attr]
+    return out, False
 
 
 def resolve_worker_count(workers: Optional[int]) -> int:
     cpu_total = int(os.cpu_count() or 1)
     if workers is None or int(workers) <= 0:
-        return max(1, cpu_total - 1)
+        return max(1, min(cpu_total - 1, DEFAULT_AUTO_WORKERS_CAP))
     return max(1, min(int(workers), cpu_total))
 
 
@@ -217,27 +231,50 @@ def run_frames(
     payload = project.to_dict()
     todo = [(s, int(frames[s])) for s in range(probe_n, n)]
     chunks = [todo[i:i + chunk] for i in range(0, len(todo), chunk)]
-    pending: Dict[int, List[FrameRecord]] = {}
+    pending: Dict[int, Tuple[List[FrameRecord], bool]] = {}
     next_chunk = 0
     cancelled = False
+    if cancel and cancel():
+        return RunInfo(workers, 1, "serial", "cancelled", time.perf_counter() - t0, est_serial,
+                       frames_done=state["done"], cancelled=True)
     ctx = multiprocessing.get_context("spawn")
+    cancel_event = ctx.Event()
     try:
         with cf.ProcessPoolExecutor(max_workers=min(w_eff, len(chunks)), mp_context=ctx,
-                                    initializer=_init_worker, initargs=(payload,)) as pool:
+                                    initializer=_init_worker, initargs=(payload, cancel_event)) as pool:
             futures = {pool.submit(_eval_chunk, c): i for i, c in enumerate(chunks)}
-            for fut in cf.as_completed(futures):
-                pending[futures[fut]] = fut.result()
-                while next_chunk in pending:  # consume strictly in order
-                    for rec in pending.pop(next_chunk):
-                        _emit(rec)
-                    next_chunk += 1
-                if progress:
-                    progress(state["done"], n)
+            pending_futs = set(futures.keys())
+            while pending_futs:
                 if cancel and cancel():
                     cancelled = True
-                    for f in futures:
+                    cancel_event.set()
+                    for f in list(pending_futs):
                         f.cancel()
                     break
+                done_futs, pending_futs = cf.wait(pending_futs, timeout=0.05, return_when=cf.FIRST_COMPLETED)
+                if not done_futs:
+                    continue
+                for fut in done_futs:
+                    recs, was_partial = fut.result()
+                    pending[futures[fut]] = (recs, was_partial)
+                while next_chunk in pending:  # consume strictly in order
+                    recs, was_partial = pending.pop(next_chunk)
+                    for rec in recs:
+                        _emit(rec)
+                    next_chunk += 1
+                    if was_partial:
+                        cancelled = True
+                        break
+                if progress:
+                    progress(state["done"], n)
+                if cancelled or (cancel and cancel()):
+                    cancelled = True
+                    cancel_event.set()
+                    for f in list(pending_futs):
+                        f.cancel()
+                    break
+            if cancelled:
+                pool.shutdown(wait=True, cancel_futures=True)
     except Exception as exc:  # infrastructure failure (spawn, pickling, broken pool)
         if state["done"] > probe_n:
             raise  # records were already consumed; cannot restart cleanly

@@ -4,8 +4,9 @@ Layout (all of it visible at 1366×768): inputs and run settings on the left rai
 the results in the middle; trust, run history and export on the right rail."""
 from __future__ import annotations
 
+import math
 import os
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import numpy as np
 from PyQt6 import QtCore, QtGui, QtWidgets
@@ -16,7 +17,7 @@ from app.workbench.panels_results import ResultsPanel
 from app.workbench.panels_right import ExportPanel, HistoryPanel, TrustPanel
 from app.workbench.session import STEPS, Session
 from app.workbench.theme import Theme, set_prop
-from app.workbench.widgets import Card, Chip, Segmented, Stepper, ToastHost, make_label
+from app.workbench.widgets import Card, Chip, FlowLayout, Segmented, Stepper, ToastHost, make_label
 
 Qt = QtCore.Qt
 
@@ -37,6 +38,7 @@ def _make_scene_widget(parent=None):
     except Exception as exc:  # pragma: no cover - defensive
         lab = make_label(f"The 3D view is unavailable ({exc}). Charts and results still work.", "muted", word_wrap=True)
         lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lab.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         lab.set_scene = lambda *_a, **_k: None  # type: ignore[attr-defined]
         lab.clear_scene = lambda: None  # type: ignore[attr-defined]
         lab.refresh_theme = lambda: None  # type: ignore[attr-defined]
@@ -81,16 +83,57 @@ class RunBar(QtWidgets.QFrame):
         self.stale = Chip("Settings changed since the last run", "warn")
         self.stale.hide()
         v.addWidget(self.stale, 0, Qt.AlignmentFlag.AlignLeft)
+        self.recovery_row = QtWidgets.QFrame()
+        self.recovery_row.setObjectName("Plate")
+        rl = QtWidgets.QVBoxLayout(self.recovery_row)
+        rl.setContentsMargins(8, 6, 8, 6)
+        rl.setSpacing(4)
+        top_rec = QtWidgets.QHBoxLayout()
+        top_rec.setSpacing(6)
+        self.recovery_label = make_label("", "caption", word_wrap=True)
+        top_rec.addWidget(self.recovery_label, 1)
+        self.dismiss_recovery_btn = QtWidgets.QToolButton()
+        set_prop(self.dismiss_recovery_btn, "variant", "ghost")
+        self.dismiss_recovery_btn.setIcon(icons.icon("x", _t().t["ink3"], 14, 2.0))
+        self.dismiss_recovery_btn.setToolTip("Dismiss recovery prompt")
+        self.dismiss_recovery_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.dismiss_recovery_btn.clicked.connect(self._dismiss_recovery)
+        top_rec.addWidget(self.dismiss_recovery_btn, 0, Qt.AlignmentFlag.AlignTop)
+        rl.addLayout(top_rec)
+        rec_btns = QtWidgets.QWidget()
+        rec_flow = FlowLayout(rec_btns, 0, 6, 4)
+        self.restore_btn = QtWidgets.QPushButton("Restore previous complete run")
+        set_prop(self.restore_btn, "variant", "ghost")
+        self.restore_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.restore_btn.setToolTip("Discard the cancelled partial run and restore the last complete result")
+        self.restore_btn.clicked.connect(self.session.restore_last_complete)
+        self.keep_partial_btn = QtWidgets.QPushButton("Inspect partial")
+        set_prop(self.keep_partial_btn, "variant", "ghost")
+        self.keep_partial_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.keep_partial_btn.setToolTip("View the partial result from the cancelled run instead")
+        self.keep_partial_btn.clicked.connect(self.session.keep_partial_result)
+        rec_flow.addWidget(self.restore_btn)
+        rec_flow.addWidget(self.keep_partial_btn)
+        rl.addWidget(rec_btns)
+        self.recovery_row.hide()
+        v.addWidget(self.recovery_row)
         self._sticky = ""  # the outcome of the last run stays on screen until the user changes something
-        for sig in (session.issuesChanged, session.stepsChanged):
+        self._recovery_dismissed = False
+        for sig in (session.issuesChanged, session.stepsChanged, session.stateChanged):
             sig.connect(lambda *_: self.refresh())
-        for sig in (session.zoneChanged, session.settingsChanged, session.summaryReady):
+        for sig in (session.zoneChanged, session.settingsChanged, session.summaryReady, session.inputsChanged):
             sig.connect(lambda *_: self._clear_sticky())
         session.runStarted.connect(self._on_started)
+        session.runCancelling.connect(self._on_cancelling)
         session.runProgress.connect(self._on_progress)
+        session.runLiveMetrics.connect(self._on_live_metrics)
         session.resultReady.connect(self._on_finished)
         session.runFailed.connect(self._on_failed)
         session.runCancelled.connect(self._on_cancelled)
+        self.refresh()
+
+    def _dismiss_recovery(self) -> None:
+        self._recovery_dismissed = True
         self.refresh()
 
     def refresh(self) -> None:
@@ -99,13 +142,20 @@ class RunBar(QtWidgets.QFrame):
         self.run_btn.setVisible(not running)
         self.cancel_btn.setVisible(running)
         self.progress.setVisible(running)
+        if running and s.cancelling:
+            self.cancel_btn.setEnabled(False)
+            self.cancel_btn.setText("Cancelling…")
+        else:
+            self.cancel_btn.setEnabled(True)
+            self.cancel_btn.setText("Cancel")
         can = s.can_run()
         self.run_btn.setEnabled(can)
         self.run_btn.setText("Run again" if s.result is not None else "Run analysis")
         self.run_btn.setIcon(icons.icon("play", "#06201C" if _t().is_dark else "#FFFFFF", 18, 2.2))
         errs = [i for i in s.issues() if i.level == "error"]
         if running:
-            pass
+            if s.cancelling:
+                self.status.setText("Cancelling… waiting for current chunk to finish.")
         elif self._sticky:
             self.status.setText(self._sticky)
         elif s.summary is None:
@@ -116,6 +166,26 @@ class RunBar(QtWidgets.QFrame):
             self.status.setText("Ready. Nothing is written to disk until you export.")
         self.run_btn.setToolTip("Ctrl+R" if can else (errs[0].message if errs else "Open a topology and trajectory first"))
         self.stale.setVisible(s.is_stale() and not running)
+        self.dismiss_recovery_btn.setIcon(icons.icon("x", _t().t["ink3"], 14, 2.0))
+        show_rec = bool(
+            not running
+            and not s.loading
+            and not self._recovery_dismissed
+            and s.partial_result is not None
+            and s.last_complete_result is not None
+        )
+        if show_rec:
+            if s.result is s.last_complete_result:
+                self.recovery_label.setText("Mid-run cancel: previous complete run preserved.")
+                self.restore_btn.hide()
+                self.keep_partial_btn.show()
+            else:
+                self.recovery_label.setText("Viewing partial result from cancelled run.")
+                self.restore_btn.show()
+                self.keep_partial_btn.hide()
+            self.recovery_row.show()
+        else:
+            self.recovery_row.hide()
 
     def _clear_sticky(self) -> None:
         self._sticky = ""
@@ -123,18 +193,50 @@ class RunBar(QtWidgets.QFrame):
 
     def _on_started(self) -> None:
         self._sticky = ""
+        self._recovery_dismissed = False
+        self.cancel_btn.setEnabled(True)
+        self.cancel_btn.setText("Cancel")
         self.progress.setRange(0, 0)
         self.status.setText("Starting…")
         self.refresh()
 
+    def _on_cancelling(self) -> None:
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.setText("Cancelling…")
+        self.progress.setRange(0, 0)
+        self.status.setText("Cancelling… waiting for current chunk to finish.")
+
     def _on_progress(self, cur: int, tot: int, msg: str) -> None:
+        if self.session.cancelling:
+            return
         if tot > 0:
             self.progress.setRange(0, tot)
             self.progress.setValue(cur)
         self.status.setText(msg)
 
+    def _on_live_metrics(self, payload: object) -> None:
+        if not self.session.running or self.session.cancelling or not isinstance(payload, dict):
+            return
+        done = int(payload.get("done", 0))
+        total = int(payload.get("total", 0))
+        rate = float(payload.get("rate_fps", 0.0))
+        eta = payload.get("eta_s")
+        mean_occ = float(payload.get("mean_occ", float("nan")))
+        if total > 0:
+            self.progress.setRange(0, total)
+            self.progress.setValue(done)
+        parts = [f"{done:,} / {total:,} frames"]
+        if rate > 0:
+            parts.append(f"{rate:.0f} fps")
+        if eta is not None and math.isfinite(float(eta)):
+            parts.append(f"~{float(eta):.1f} s left")
+        if math.isfinite(mean_occ):
+            parts.append(f"mean n̄={mean_occ:.2f}")
+        self.status.setText(" · ".join(parts))
+
     def _on_finished(self, result) -> None:
-        self._sticky = "Done. Results are on the right; nothing is written until you export." if getattr(result, "complete", True)             else "Cancelled: the results shown are partial and are marked as such."
+        self._recovery_dismissed = False
+        self._sticky = "Done. Results are on the right; nothing is written until you export." if getattr(result, "complete", True) else "Cancelled: the results shown are partial and are marked as such."
         self.refresh()
 
     def _on_failed(self, msg: str) -> None:
@@ -142,7 +244,12 @@ class RunBar(QtWidgets.QFrame):
         self.refresh()
 
     def _on_cancelled(self) -> None:
-        self._sticky = "Cancelled. Nothing was kept; change the settings or run again."
+        self._recovery_dismissed = False
+        self._sticky = (
+            "Cancelled. Previous complete results preserved."
+            if self.session.last_complete_result is not None
+            else "Cancelled. Nothing was kept; change the settings or run again."
+        )
         self.refresh()
 
 
@@ -159,6 +266,7 @@ class StageView(QtWidgets.QFrame):
         self.session = session
         self._frames: List[int] = []
         self._waiting = False
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         v = QtWidgets.QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
@@ -178,6 +286,7 @@ class StageView(QtWidgets.QFrame):
         el.addWidget(self.empty_title)
         el.addWidget(self.empty_text, 0, Qt.AlignmentFlag.AlignCenter)
         self.scene = _make_scene_widget()
+        self.setFocusProxy(self.scene)
         self.stack.addWidget(self.empty)
         self.stack.addWidget(self.scene)
         # the renderer asks for 900x600; the splitter, not the widget, decides how tall the stage is
@@ -249,6 +358,9 @@ class StageView(QtWidgets.QFrame):
         self.stack.setCurrentIndex(0)
         self._enable(False)
         self.readout.setText("")
+        self.readout.setToolTip("")
+        if hasattr(self.scene, "set_hud"):
+            self.scene.set_hud([])
         if hasattr(self.scene, "clear_scene"):
             self.scene.clear_scene()
 
@@ -307,6 +419,9 @@ class StageView(QtWidgets.QFrame):
         self._waiting = False
         if not out.get("ok"):
             self.readout.setText("")
+            self.readout.setToolTip("")
+            if hasattr(self.scene, "set_hud"):
+                self.scene.set_hud([])
             return
         if hasattr(self.scene, "set_scene"):
             self.scene.set_scene(out)
@@ -315,14 +430,31 @@ class StageView(QtWidgets.QFrame):
         if out.get("n_entered") or out.get("n_left"):
             extra = f"  (+{out['n_entered']} / −{out['n_left']})"
         i = self.slider.value()
+        sub_note = ""
+        if out.get("is_subsampled"):
+            sa = int(out.get("shown_solute_atoms", 0))
+            ta = int(out.get("total_solute_atoms", 0))
+            sw = int(out.get("shown_solvent_molecules", 0))
+            tw = int(out.get("total_solvent_molecules", 0))
+            parts = []
+            if sa < ta:
+                parts.append(f"{sa:,} of {ta:,} atoms")
+            if sw < tw:
+                parts.append(f"{sw:,} of {tw:,} waters")
+            if not parts:
+                parts.append(f"{sa:,} of {ta:,} atoms / {sw:,} of {tw:,} waters")
+            sub_note = f"Showing {' / '.join(parts)} (display)"
         if hasattr(self.scene, "set_hud"):  # the same facts on the canvas itself (they survive a screenshot of the 3D view)
             zone = self.session.zone
             lines = [zone.describe() if zone.is_defined else "no zone yet"]
             lines.append(f"frame {out['frame']}   t = {t:.4g} ps" if t is not None else f"frame {out['frame']}")
             lines.append(f"in zone {out['n_in_zone']}" + (f"   +{out['n_entered']} / -{out['n_left']}" if out.get("n_entered") or out.get("n_left") else ""))
+            if sub_note:
+                lines.append(sub_note)
             self.scene.set_hud(lines)
         self.readout.setText(f"frame {out['frame']}  ·  {t:.4g} ps  ·  {out['n_in_zone']} in zone{extra}" if t is not None else f"frame {out['frame']}")
-        self.readout.setToolTip(f"Frame {i + 1} of {len(self._frames)} analysed; green = entered since the previous analysed frame, coral = left")
+        base_tip = f"Frame {i + 1} of {len(self._frames)} analysed; green = entered since the previous analysed frame, coral = left"
+        self.readout.setToolTip(f"{base_tip}\n{sub_note}" if sub_note else base_tip)
 
     def _save_picture(self) -> None:
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save a picture of the view", "sozlab_view.png", "PNG image (*.png)")
@@ -360,6 +492,85 @@ class Rail(QtWidgets.QWidget):
     def show_page(self, key: str) -> None:
         self.seg.set_value(key)
         self.stack.setCurrentIndex(self.keys.index(key))
+
+
+# ------------------------------------------------------------------------------------------------ command palette
+class CommandPaletteDialog(QtWidgets.QDialog):
+    """Non-blocking quick jumper / action palette (Ctrl+K)."""
+
+    def __init__(self, entries: List[tuple], parent=None):
+        super().__init__(parent)
+        self.setObjectName("Card")
+        self.setWindowTitle("Quick actions & parameters")
+        self.setModal(False)
+        self.setMinimumWidth(_t().px(440))
+        self.setMaximumHeight(_t().px(420))
+        self._all = list(entries)
+        self._shown: List[tuple] = []
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(8)
+        self.search = QtWidgets.QLineEdit()
+        self.search.setPlaceholderText("Jump to step, action, or parameter… (Esc to close)")
+        self.search.setClearButtonEnabled(True)
+        lay.addWidget(self.search)
+        self.list = QtWidgets.QListWidget()
+        self.list.setAlternatingRowColors(True)
+        lay.addWidget(self.list, 1)
+        self.search.textChanged.connect(self._filter)
+        self.search.installEventFilter(self)
+        self.list.itemActivated.connect(lambda *_: self._execute_current())
+        self.list.itemClicked.connect(lambda *_: self._execute_current())
+        self._filter("")
+
+    def set_entries(self, entries: List[tuple]) -> None:
+        self._all = list(entries)
+        self.search.clear()
+        self._filter("")
+
+    def _filter(self, text: str) -> None:
+        q = text.strip().lower()
+        self.list.clear()
+        self._shown = []
+        for group, label, hint, fn in self._all:
+            hay = f"{group} {label} {hint}".lower()
+            if q and q not in hay:
+                continue
+            self._shown.append((group, label, hint, fn))
+            txt = f"[{group}]  {label}" + (f"  —  {hint}" if hint else "")
+            item = QtWidgets.QListWidgetItem(txt)
+            self.list.addItem(item)
+        if self.list.count() > 0:
+            self.list.setCurrentRow(0)
+
+    def _execute_current(self) -> None:
+        row = self.list.currentRow()
+        if 0 <= row < len(self._shown):
+            fn = self._shown[row][3]
+            self.close()
+            if callable(fn):
+                fn()
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        if obj is self.search and ev.type() == QtCore.QEvent.Type.KeyPress:
+            k = ev.key()
+            if k == Qt.Key.Key_Down:
+                row = self.list.currentRow()
+                if row + 1 < self.list.count():
+                    self.list.setCurrentRow(row + 1)
+                return True
+            if k == Qt.Key.Key_Up:
+                row = self.list.currentRow()
+                if row > 0:
+                    self.list.setCurrentRow(row - 1)
+                return True
+            if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._execute_current()
+                return True
+            if k == Qt.Key.Key_Escape:
+                self.close()
+                return True
+        return super().eventFilter(obj, ev)
 
 
 # ------------------------------------------------------------------------------------------------ window
@@ -544,16 +755,20 @@ class WorkbenchWindow(QtWidgets.QMainWindow):
         self.runbar.cancelClicked.connect(s.cancel_run)
         self.stepper.stepClicked.connect(self._goto_step)
         s.stepsChanged.connect(self._sync_steps)
+        s.stateChanged.connect(self._sync_steps)
+        s.resultInvalidated.connect(lambda *_: self._sync_steps())
         s.message.connect(self.notify)
-        s.inputsChanged.connect(lambda: self.results.clear())
+        s.inputsChanged.connect(self._on_inputs_changed)
         s.summaryReady.connect(self._on_summary)
-        s.summaryFailed.connect(lambda m: self.notify(f"Could not open the files: {m}", "err"))
+        s.summaryFailed.connect(self._on_summary_failed)
+        s.loadCancelled.connect(self._on_load_cancelled)
         s.resultReady.connect(self._on_result)
         s.runFailed.connect(lambda m: self.notify(f"The run failed: {m}", "err"))
         s.runProgress.connect(lambda c, t, m: self.status_label.setText(m))
         s.taskProgress.connect(self._on_task_progress)
         s.taskDone.connect(self._on_task_done)
         s.taskFailed.connect(self._on_task_failed)
+        s.taskSuperseded.connect(self._on_task_superseded)
         s.seriesReady.connect(self.results.set_preview)
         s.snapshotsChanged.connect(self._sync_overlay)
         self.history.compareChanged.connect(lambda snap: self.results.timeline.set_compare(
@@ -570,15 +785,48 @@ class WorkbenchWindow(QtWidgets.QMainWindow):
         for sig in (s.zoneChanged, s.settingsChanged, s.selectionInfo):
             sig.connect(lambda *_: self._preview_timer.start())
         s.zoneChanged.connect(lambda: self.stage.request())
-        for key, seq in (("run", "Ctrl+R"), ("cancel", "Esc"), ("export", "Ctrl+E"), ("play", "Space"), ("guide", "F1"), ("theme", "Ctrl+Shift+L")):
+        for key, seq in (("run", "Ctrl+R"), ("cancel", "Esc"), ("export", "Ctrl+E"), ("guide", "F1"), ("theme", "Ctrl+Shift+L"), ("palette", "Ctrl+K")):
             sc = QtGui.QShortcut(QtGui.QKeySequence(seq), self)
             sc.activated.connect({"run": s.start_run, "cancel": self._escape, "export": lambda: self._goto_step("export"),
-                                  "play": lambda: self.stage.play.toggle() if self.stage.play.isEnabled() else None,
-                                  "guide": self.show_guide, "theme": self.toggle_theme}[key])
+                                  "guide": self.show_guide, "theme": self.toggle_theme, "palette": self.open_command_palette}[key])
+        for idx, (step_key, _title) in enumerate(STEPS, start=1):
+            sc = QtGui.QShortcut(QtGui.QKeySequence(f"Ctrl+{idx}"), self)
+            sc.activated.connect(lambda k=step_key: self._goto_step(k))
+
+    @staticmethod
+    def _is_typing(widget: Optional[QtWidgets.QWidget]) -> bool:
+        w = widget
+        while w is not None:
+            if isinstance(
+                w,
+                (
+                    QtWidgets.QLineEdit,
+                    QtWidgets.QPlainTextEdit,
+                    QtWidgets.QTextEdit,
+                    QtWidgets.QAbstractSpinBox,
+                    QtWidgets.QComboBox,
+                    QtWidgets.QAbstractButton,
+                ),
+            ):
+                return True
+            if isinstance(w, QtWidgets.QAbstractItemView) and w.state() == QtWidgets.QAbstractItemView.State.EditingState:
+                return True
+            w = w.parentWidget()
+        return False
+
+    def keyPressEvent(self, e: QtGui.QKeyEvent) -> None:  # noqa: N802
+        if e.key() == Qt.Key.Key_Space and e.modifiers() == Qt.KeyboardModifier.NoModifier:
+            if not self._is_typing(QtWidgets.QApplication.focusWidget()) and self.stage.play.isEnabled():
+                self.stage.play.toggle()
+                e.accept()
+                return
+        super().keyPressEvent(e)
 
     def _escape(self) -> None:
         if self.session.running:
             self.session.cancel_run()
+        elif self.session.loading:
+            self.session.cancel_load()
 
     # ------------------------------------------------------------------------------------ actions
     def browse_files(self) -> None:
@@ -628,8 +876,65 @@ class WorkbenchWindow(QtWidgets.QMainWindow):
                 "<b>3 Run</b> — the settings stay visible next to the results; 'Advanced' holds everything else, with defaults and Reset.<br>"
                 "<b>4 Inspect</b> — every number has an uncertainty, a unit and a trust badge; click the ? for its definition.<br>"
                 "<b>5 Export</b> — data, a report and frames, with a manifest so the folder can be verified later.<br><br>"
-                "Shortcuts: Ctrl+O open · Ctrl+R run · Esc cancel · Ctrl+E export · Space play · Ctrl+Shift+L light/dark.")
+                "Shortcuts: Ctrl+O open · Ctrl+1..5 jump step · Ctrl+K quick palette · Ctrl+R run · Esc cancel · Ctrl+E export · Space play · Ctrl+Shift+L light/dark.")
         QtWidgets.QMessageBox.information(self, "SOZLab in one minute", text)
+
+    def open_command_palette(self) -> None:
+        s = self.session
+        st = s.step_state()
+        entries: List[tuple] = []
+        for idx, (k, title) in enumerate(STEPS, start=1):
+            reason = s.step_blocked_reason(k)
+            hint = f"Ctrl+{idx} ({reason or st.get(k, '')})"
+            entries.append(("Step", f"{idx}. {title}", hint, lambda key=k: self._goto_step(key)))
+
+        def _jump_param(card, widget, adv: bool = False) -> None:
+            if adv:
+                card.open_advanced(True)
+            app = QtWidgets.QApplication.instance()
+            if app is not None:
+                app.setActiveWindow(self)
+            self.activateWindow()
+            self.left_scroll.ensureWidgetVisible(card, 0, 20)
+            widget.setFocus()
+
+        entries.extend([
+            ("Action", "Run analysis", "Ctrl+R", s.start_run),
+            ("Action", "Cancel run", "Esc", self._escape),
+        ])
+        if s.partial_result is not None and s.last_complete_result is not None:
+            entries.append(("Action", "Restore previous complete run", "", s.restore_last_complete))
+            entries.append(("Action", "Inspect partial result", "", s.keep_partial_result))
+        entries.extend([
+            ("Action", "Open topology / trajectory…", "Ctrl+O", self.browse_files),
+            ("Action", "Open project file…", "", self.open_project),
+            ("Action", "Save project…", "Ctrl+S", self.save_project),
+            ("Action", "Load demo system", "", self.load_demo),
+            ("Action", "Export data + report", "Ctrl+E", lambda: self._goto_step("export")),
+            ("Action", "Verify exported files", "", lambda: (self._goto_step("export"), self.export._verify())),
+            ("Action", "Toggle light / dark theme", "Ctrl+Shift+L", self.toggle_theme),
+            ("Action", "Fold / unfold 3D view", "", lambda: self.stage.fold.toggle()),
+            ("Action", "Short guide", "F1", self.show_guide),
+            ("Parameter", "Zone selection", "Define", lambda: _jump_param(self.zone_card, self.zone_card.selection)),
+            ("Parameter", "Cutoff distance (Å)", "Define", lambda: _jump_param(self.zone_card, self.zone_card.cutoff)),
+            ("Parameter", "Advanced zone & solvent settings", "Define", lambda: _jump_param(self.zone_card, self.zone_card.f_names, adv=True)),
+            ("Parameter", "Frame stride", "Run", lambda: _jump_param(self.run_card, self.run_card.f_stride)),
+            ("Parameter", "First / last frame window", "Run", lambda: _jump_param(self.run_card, self.run_card.f_start, adv=True)),
+            ("Parameter", "Brief-exit tolerance (ps)", "Run", lambda: _jump_param(self.run_card, self.run_card.f_gap, adv=True)),
+            ("Parameter", "Uncertainty blocks", "Run", lambda: _jump_param(self.run_card, self.run_card.f_blocks, adv=True)),
+            ("Parameter", "Density map", "Run", lambda: _jump_param(self.run_card, self.run_card.f_density, adv=True)),
+            ("Parameter", "Output folder", "Run", lambda: _jump_param(self.run_card, self.run_card.f_outdir, adv=True)),
+        ])
+        pal = getattr(self, "_palette", None)
+        if pal is None:
+            pal = CommandPaletteDialog(entries, self)
+            self._palette = pal
+        else:
+            pal.set_entries(entries)
+        pal.show()
+        pal.raise_()
+        pal.activateWindow()
+        pal.search.setFocus()
 
     # ------------------------------------------------------------------------------------ session → chrome
     def notify(self, text: str, kind: str = "info") -> None:
@@ -640,18 +945,73 @@ class WorkbenchWindow(QtWidgets.QMainWindow):
         st = self.session.step_state()
         for key, _title in STEPS:
             self.stepper.set_state(key, st[key])
+            self.stepper.set_reason(key, self.session.step_blocked_reason(key))
         self.import_card.set_active(st["import"] == "active")
         self.zone_card.set_active(st["define"] == "active")
-        self.run_card.set_active(st["run"] == "active")
+        self.run_card.set_active(st["run"] in ("active", "running", "stale"))
+
+    def _focus_prerequisite_for(self, key: str) -> None:
+        s = self.session
+        if s.summary is None or key == "define":
+            self.left_scroll.ensureWidgetVisible(self.import_card, 0, 20)
+            if self.import_card.stack.currentIndex() == 0:
+                self.import_card.drop.browse.setFocus()
+            else:
+                self.import_card.setFocus()
+        elif key == "run":
+            self.left_scroll.ensureWidgetVisible(self.zone_card, 0, 20)
+            self.zone_card.selection.setFocus()
+        elif s.running:
+            self.runbar.cancel_btn.setFocus()
+        elif not s.zone.is_defined or s.selection_ok is False or any(i.level == "error" for i in s.issues()):
+            self.left_scroll.ensureWidgetVisible(self.zone_card, 0, 20)
+            self.zone_card.selection.setFocus()
+        else:
+            self.left_scroll.ensureWidgetVisible(self.run_card, 0, 20)
+            self.runbar.run_btn.setFocus()
 
     def _goto_step(self, key: str) -> None:
-        if key in ("import", "define", "run"):
-            card = {"import": self.import_card, "define": self.zone_card, "run": self.run_card}[key]
-            self.left_scroll.ensureWidgetVisible(card, 0, 20)
+        reason = self.session.step_blocked_reason(key)
+        if reason:
+            self.notify(reason, "warn")
+            self._focus_prerequisite_for(key)
+            return
+        if key == "import":
+            self.left_scroll.ensureWidgetVisible(self.import_card, 0, 20)
+            if self.import_card.stack.currentIndex() == 0:
+                self.import_card.drop.browse.setFocus()
+            else:
+                self.import_card.setFocus()
+        elif key == "define":
+            self.left_scroll.ensureWidgetVisible(self.zone_card, 0, 20)
+            self.zone_card.selection.setFocus()
+        elif key == "run":
+            self.left_scroll.ensureWidgetVisible(self.run_card, 0, 20)
+            self.run_card.f_stride.setFocus()
         elif key == "inspect":
             self.right.show_page("trust")
         elif key == "export":
             self.right.show_page("export")
+
+    def _on_inputs_changed(self) -> None:
+        self.task_bar.hide()
+        self.results.clear()
+        self.prov_chip.hide()
+        self.prov_chip.set("", "neutral")
+        self.prov_chip.setToolTip("")
+        self.project_chip.set("loading…", "neutral")
+        self.project_chip.setToolTip("")
+
+    def _on_summary_failed(self, msg: str) -> None:
+        if self.session.summary is None:
+            self.project_chip.set("no files", "neutral")
+            self.project_chip.setToolTip("")
+        self.notify(f"Could not open the files: {msg}", "err")
+
+    def _on_load_cancelled(self) -> None:
+        if self.session.summary is None:
+            self.project_chip.set("no files", "neutral")
+            self.project_chip.setToolTip("")
 
     def _on_summary(self, summary: dict) -> None:
         names = [os.path.basename(p) for p in (summary["topology"], summary["trajectory"]) if p]
@@ -678,7 +1038,9 @@ class WorkbenchWindow(QtWidgets.QMainWindow):
             pass
 
     def _on_result(self, result) -> None:
-        if not getattr(result, "complete", True):
+        if self.session.is_stale():
+            self.notify("Restored previous complete run (settings have changed since it ran).", "warn")
+        elif not getattr(result, "complete", True):
             self.notify("The run was cancelled; results are partial and are not exported unless you ask.", "warn")
         else:
             n_bad = sum(1 for i in result.qc_summary.get("trust", []) if i["level"] in ("caution", "warning"))
@@ -708,16 +1070,20 @@ class WorkbenchWindow(QtWidgets.QMainWindow):
 
     def _on_task_done(self, name: str, result) -> None:
         self.task_bar.hide()
-        if name == "export_data" or name == "export_report":
-            self.notify("Results saved. The folder includes a manifest you can verify later.", "ok")
+        if name in ("export_data", "export_report"):
+            if self.session.exported:
+                self.notify("Results saved. The folder includes a manifest you can verify later.", "ok")
         elif name == "extract":
             self.notify("Frames extracted (inputs verified by content before writing).", "ok")
 
     def _on_task_failed(self, name: str, msg: str) -> None:
         self.task_bar.hide()
         if name == "demo":
-            self.import_card.stack.setCurrentIndex(0)
+            self.import_card.stack.setCurrentIndex(1 if self.session.summary is not None else 0)
         self.notify(f"{name.replace('_', ' ')} failed: {msg}", "err")
+
+    def _on_task_superseded(self) -> None:
+        self.task_bar.hide()
 
     # ------------------------------------------------------------------------------------ theme
     def _on_theme(self) -> None:
@@ -762,5 +1128,7 @@ class WorkbenchWindow(QtWidgets.QMainWindow):
                 e.ignore()
                 return
             self.session.cancel_run()
+        if hasattr(self, "toast"):
+            self.toast.clear()
         self.session.shutdown()
         e.accept()

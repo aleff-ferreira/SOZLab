@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 from PyQt6 import QtCore, QtGui, QtWidgets
 
+from app.workbench import icons
 from app.workbench.charts import (DensityChart, EventsChart, HistogramChart, StrideChart, SurvivalChart, TableChart,
                                   TimelineChart)
 from app.workbench.session import Session
@@ -89,6 +90,10 @@ class ResultsPanel(QtWidgets.QWidget):
         self.session = session
         self._times = np.empty(0)
         self._result = None
+        self._table_dirty = False
+        self._showing_preview = False
+        self._was_stale = False
+        self._was_running_live = False
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
@@ -107,9 +112,20 @@ class ResultsPanel(QtWidgets.QWidget):
         self.t_visits.hide()  # visit counts live in the Residence tab and in the residence tile's tooltip
         self.tiles = TileGrid([self.t_mean, self.t_occ, self.t_tau, self.t_rate])
         lay.addWidget(self.tiles)
-        # preview banner
+        # preview / status / recovery banner
+        self.banner_host = QtWidgets.QWidget()
+        bh_lay = QtWidgets.QHBoxLayout(self.banner_host)
+        bh_lay.setContentsMargins(0, 0, 0, 0)
+        bh_lay.setSpacing(8)
         self.banner = make_label("", "caption", word_wrap=True)
-        lay.addWidget(self.banner)
+        bh_lay.addWidget(self.banner, 1)
+        self.restore_btn = QtWidgets.QPushButton("Restore previous complete run")
+        set_prop(self.restore_btn, "variant", "ghost")
+        self.restore_btn.setToolTip("Discard the cancelled partial run and restore the last complete analysis result")
+        self.restore_btn.clicked.connect(self.session.restore_last_complete)
+        self.restore_btn.hide()
+        bh_lay.addWidget(self.restore_btn, 0)
+        lay.addWidget(self.banner_host)
         # tabs
         self.tabbar = QtWidgets.QTabBar()
         self.tabbar.setDrawBase(False)
@@ -168,14 +184,19 @@ class ResultsPanel(QtWidgets.QWidget):
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(6)
         self.table_mode = Segmented([("Per molecule", "solvent"), ("Visits", "visits"), ("Per frame", "frames")], "solvent")
-        self.table_mode.changed.connect(lambda *_: self._fill_table())
+        self.table_mode.changed.connect(lambda *_: self._on_table_mode_changed())
         tl.addWidget(self.table_mode, 0, Qt.AlignmentFlag.AlignLeft)
         self.table = TableChart("Filter rows…")
         self.table.rowActivated.connect(self.moleculeActivated)
         tl.addWidget(self.table, 1)
         self._add_tab("Tables", tab)
-        self.tabbar.currentChanged.connect(self.stack.setCurrentIndex)
+        self._tables_tab_idx = self.tabbar.count() - 1
+        self.tabbar.currentChanged.connect(self._on_tab_changed)
         self.timeline.cursorMoved.connect(self.cursorMoved)
+        session.stateChanged.connect(self._sync_state)
+        session.runStarted.connect(self._on_run_started)
+        session.runLiveMetrics.connect(self._on_live_metrics)
+        session.runCancelled.connect(self._on_run_cancelled)
         self.clear()
 
     def _add_tab(self, title: str, widget: QtWidgets.QWidget) -> None:
@@ -202,32 +223,218 @@ class ResultsPanel(QtWidgets.QWidget):
         return host, labels
 
     # ------------------------------------------------------------------------------------ states
+    def _set_banner(self, text: str, style: str = "", show_restore: bool = False) -> None:
+        self.banner.setStyleSheet(style)
+        self.banner.setText(text)
+        self.banner.setVisible(bool(text))
+        self.restore_btn.setVisible(bool(show_restore))
+        self.banner_host.setVisible(bool(text) or bool(show_restore))
+
+    def _hide_banner(self) -> None:
+        self.banner.setStyleSheet("")
+        self.banner.setText("")
+        self.banner.hide()
+        self.restore_btn.hide()
+        self.banner_host.hide()
+
+    def _on_tab_changed(self, idx: int) -> None:
+        self.stack.setCurrentIndex(idx)
+        if idx == self._tables_tab_idx and self._table_dirty and self._result is not None:
+            self._fill_table()
+
+    def _on_table_mode_changed(self) -> None:
+        if self.tabbar.currentIndex() == self._tables_tab_idx and self._result is not None:
+            self._fill_table()
+        else:
+            self._table_dirty = True
+
     def clear(self) -> None:
         self._result = None
+        self._times = np.empty(0)
+        self._table_dirty = False
+        self._showing_preview = False
+        self._was_stale = False
+        self._was_running_live = False
+        self.table.search.clear()
+        self.table.clear()
         for t in self.tiles.tiles:
             t.clear()
         self.timeline.set_compare(None, None)
-        self.banner.setStyleSheet("")
-        self.banner.setText("Numbers appear here after you run the analysis. Until then the chart shows a live preview of the zone you are defining.")
-        self.banner.show()
+        self.timeline.caption.setText("Solvent molecules in the zone")
+        self.timeline.plot.clear()
+        self.timeline.show_empty("Run the analysis to see the occupancy over time.")
+        self.hist.plot.clear()
+        self.hist.show_empty("Run the analysis to see the occupancy distribution.")
+        self.events.plot.clear()
+        self.events.show_empty("Run the analysis to see solvent entering and leaving the zone.")
+        self.survival.plot.clear()
+        self.survival.show_empty("Run the analysis to see how long solvent stays in the zone.")
+        self.stride.plot.clear()
+        self.stride.show_empty("Stride sensitivity appears after a run.")
+        self.samp_text.setText("")
+        self.density.set_result(None)
+        for lab in self.res_info[1].values():
+            lab.setText("–")
+        self._set_banner(
+            "Numbers appear here after you run the analysis. Until then the chart shows a live preview of the zone you are defining.",
+            style="",
+            show_restore=False,
+        )
         self._fill_strip(None)
 
     def set_preview(self, out: dict) -> None:
-        """Occupancy of the zone being defined over a sample of frames (before any run)."""
-        if self._result is not None or not out.get("ok"):
+        """Occupancy of the zone being defined over a sample of frames (before or after a stale run)."""
+        if not isinstance(out, dict) or not out.get("ok"):
+            return
+        st = self.session.result_state()
+        if self.session.running or st == "complete" or (st == "partial_cancelled" and not self.session.is_stale()):
             return
         t, n = out["times"], out["n"]
         self._times = np.asarray(t)
+        self._showing_preview = True
         mean = float(np.mean(n)) if len(n) else float("nan")
         self.timeline.caption.setText(f"PREVIEW · solvent molecules in the zone at {len(n)} sampled frames (Run for exact, uncertainty-aware numbers)")
         self.timeline.set_data(t, n, None, None)
         self.hist.set_data(n, mean)
-        self.t_mean.set_value(mean, None, note="preview of sampled frames", trust="preview")
+        if self._result is None:
+            self.t_mean.set_value(mean, None, note="preview of sampled frames", trust="preview")
+        else:
+            self.t_mean.note.set_full_text(f"preview mean {mean:.3g}" if _fin(mean) else "preview")
+            self.t_mean.set_stale(True)
+
+    def _on_run_started(self) -> None:
+        self._was_running_live = True
+        self._showing_preview = False
+        self._set_banner(
+            "RUNNING: starting analysis…",
+            style=f"color: {_t().t['accent']}; font-size: 12px; font-weight: 700;",
+            show_restore=False,
+        )
+
+    def _on_live_metrics(self, m: object) -> None:
+        if not self.session.running or not isinstance(m, dict):
+            return
+        done = int(m.get("done", 0))
+        total = int(m.get("total", 0))
+        rate = float(m.get("rate_fps", 0.0))
+        eta = m.get("eta_s")
+        mean_occ = float(m.get("mean_occ", float("nan")))
+        pct = (100.0 * done / total) if total > 0 else 0.0
+        eta_txt = f" · ETA {float(eta):.1f} s" if eta is not None and _fin(eta) else ""
+        rate_txt = f" · {rate:.0f} fps" if rate > 0 else ""
+        self._set_banner(
+            f"RUNNING: {done:,} / {total:,} frames ({pct:.0f}%){rate_txt}{eta_txt}",
+            style=f"color: {_t().t['accent']}; font-size: 12px; font-weight: 700;",
+            show_restore=False,
+        )
+        if _fin(mean_occ):
+            self.t_mean.set_value(
+                mean_occ, None, "molecules", trust="preview",
+                note=f"live ({done:,}/{total:,} frames)", animate=False,
+            )
+        samp = m.get("occ_series_sample") or {}
+        times = samp.get("times") or []
+        ns = samp.get("n") or []
+        if len(times) and len(ns):
+            mean_txt = f" · mean {mean_occ:.3g} molecules" if _fin(mean_occ) else ""
+            self.timeline.caption.setText(f"LIVE · {done:,} / {total:,} frames{mean_txt}")
+            self.timeline.set_data(
+                np.asarray(times, dtype=float),
+                np.asarray(ns, dtype=float),
+                mean_occ if _fin(mean_occ) else None,
+                None,
+            )
+
+    def _on_run_cancelled(self) -> None:
+        if self.session.result is None:
+            self.clear()
+        elif self._result is not self.session.result or self._was_running_live:
+            self.set_result(self.session.result)
+        self._was_running_live = False
+        self._sync_state()
+
+    def _sync_state(self) -> None:
+        st = self.session.result_state()
+        if st in ("empty", "preview"):
+            if self._result is not None or (st == "empty" and self._showing_preview):
+                self.clear()
+                return
+            self._was_stale = False
+            for tile in (self.t_mean, self.t_occ, self.t_tau, self.t_rate):
+                tile.set_stale(False)
+            self._set_banner(
+                "Numbers appear here after you run the analysis. Until then the chart shows a live preview of the zone you are defining.",
+                style="",
+                show_restore=False,
+            )
+        elif st == "running":
+            self._was_stale = False
+            if not self._was_running_live:
+                self._on_run_started()
+        elif st == "complete":
+            if self.session.result is not None and (
+                self._result is not self.session.result or self._showing_preview or self._was_stale
+            ):
+                self._was_stale = False
+                self.set_result(self.session.result)
+                return
+            self._was_stale = False
+            for tile in (self.t_mean, self.t_occ, self.t_tau, self.t_rate):
+                tile.set_stale(False)
+            self._hide_banner()
+        elif st == "partial_cancelled":
+            if self.session.result is not None and (
+                self._result is not self.session.result
+                or ((self._showing_preview or self._was_stale) and not self.session.is_stale())
+            ):
+                self._was_stale = False
+                self.set_result(self.session.result)
+                return
+            res = self.session.result
+            done = res.qc_summary.get("frames_analysed") if res is not None else 0
+            total = res.qc_summary.get("total_frames") if res is not None else 0
+            if self.session.is_stale():
+                self._was_stale = True
+                for tile in (self.t_mean, self.t_occ, self.t_tau, self.t_rate):
+                    tile.set_stale(True)
+                self._set_banner(
+                    f"PARTIAL + STALE RESULTS: cancelled after {done} of {total} frames, and settings changed since this run. "
+                    "Live preview updates above; run again for exact numbers.",
+                    style=f"color: {_t().t['warn']}; font-size: 12px; font-weight: 700;",
+                    show_restore=self.session.last_complete_result is not None,
+                )
+            else:
+                self._was_stale = False
+                for tile in (self.t_mean, self.t_occ, self.t_tau, self.t_rate):
+                    tile.set_stale(False)
+                    if tile.property("trust") in ("ok", None):
+                        set_prop(tile, "trust", "caution")
+                        tile.badge.setPixmap(icons.pixmap("alert", _t().t["warn"], 16, 2.2))
+                        tile.badge.setToolTip("Partial cancelled result — covers only a subset of frames.")
+                self._set_banner(
+                    f"PARTIAL RESULT: the run was cancelled after {done} of {total} frames. These numbers cover only those frames; "
+                    "do not quote them.",
+                    style=f"color: {_t().t['err']}; font-size: 12px; font-weight: 700;",
+                    show_restore=self.session.last_complete_result is not None,
+                )
+        elif st == "stale":
+            if self.session.result is not None and self._result is not self.session.result:
+                self.set_result(self.session.result)
+                return
+            self._was_stale = True
+            for tile in (self.t_mean, self.t_occ, self.t_tau, self.t_rate):
+                tile.set_stale(True)
+            self._set_banner(
+                "STALE RESULTS: settings changed since this run. Live preview updates above; run again for exact numbers.",
+                style=f"color: {_t().t['warn']}; font-size: 12px; font-weight: 700;",
+                show_restore=False,
+            )
 
     def set_result(self, result) -> None:
-        from engine.analysis import AnalysisResult
-
         self._result = result
+        self._showing_preview = False
+        self._was_running_live = False
+        self._table_dirty = True
         name = next(iter(result.soz_results), None)
         if name is None:
             return
@@ -238,14 +445,6 @@ class ResultsPanel(QtWidgets.QWidget):
         trust = result.qc_summary.get("trust", [])
         unit = s.get("time_unit", "ps")
         timing_ok = bool(result.qc_summary.get("timing", {}).get("trusted", True))
-        if getattr(result, "complete", True):
-            self.banner.hide()
-        else:
-            done, total = result.qc_summary.get("frames_analysed"), result.qc_summary.get("total_frames")
-            self.banner.setText(f"PARTIAL RESULT: the run was cancelled after {done} of {total} frames. These numbers cover only those frames; "
-                                "do not quote them.")
-            self.banner.setStyleSheet(f"color: {_t().t['err']}; font-size: 12px; font-weight: 700;")
-            self.banner.show()
         mean_u = unc.get("mean_n_solvent") or {}
         self.t_mean.set_value(s["mean_n_solvent"], mean_u.get("se"), "molecules", trust_level(trust, ["occupancy.few", "occupancy.stride"]),
                               note=f"median {s['median_n_solvent']:g} · max {s['max_n_solvent']}")
@@ -274,12 +473,22 @@ class ResultsPanel(QtWidgets.QWidget):
                                 note=f"every {dt:g} {unit}" if _fin(dt) and timing_ok else "")
         # timeline / hist
         pf = z.per_frame
-        times = pf["time"].to_numpy(float)
-        self._times = times
-        self.timeline.caption.setText("Solvent molecules in the zone (line) · mean (dashed) · 95% interval of the mean (band)")
-        self.timeline.set_data(times, pf["n_solvent"].to_numpy(float), s["mean_n_solvent"], mean_u.get("se"))
-        self.hist.set_data(pf["n_solvent"].to_numpy(), s["mean_n_solvent"])
-        self.events.set_data(times, pf["entries"].to_numpy(float), pf["exits"].to_numpy(float))
+        if pf is not None and not pf.empty and "time" in pf.columns:
+            times = pf["time"].to_numpy(float)
+            self._times = times
+            self.timeline.caption.setText("Solvent molecules in the zone (line) · mean (dashed) · 95% interval of the mean (band)")
+            self.timeline.set_data(times, pf["n_solvent"].to_numpy(float), s["mean_n_solvent"], mean_u.get("se"))
+            self.hist.set_data(pf["n_solvent"].to_numpy(), s["mean_n_solvent"])
+            self.events.set_data(times, pf["entries"].to_numpy(float), pf["exits"].to_numpy(float))
+        else:
+            self._times = np.empty(0)
+            self.timeline.plot.clear()
+            self.timeline.caption.setText("Per-frame table disabled (write_per_frame = false)")
+            self.timeline.show_empty("Per-frame output was disabled for this run; summary statistics and survival remain available.")
+            self.hist.plot.clear()
+            self.hist.show_empty("Per-frame output was disabled for this run.")
+            self.events.plot.clear()
+            self.events.show_empty("Per-frame output was disabled for this run.")
         self.survival.set_data(z.survival, res.get("tau_survival_fit"), tau if _fin(tau) else None)
         self._fill_residence(res, s)
         sens = z.stride_sensitivity or s.get("stride_sensitivity")
@@ -287,8 +496,12 @@ class ResultsPanel(QtWidgets.QWidget):
         self.samp_text.setText(self._sampling_text(sens, s))
         dens = next(iter(result.density_results.values()), None)
         self.density.set_result(dens)
-        self._fill_table()
+        if self.tabbar.currentIndex() == self._tables_tab_idx:
+            self._fill_table()
+        else:
+            self.table.clear()
         self._fill_strip(result)
+        self._sync_state()
 
     # ------------------------------------------------------------------------------------ pieces
     def _fill_residence(self, res: dict, s: dict) -> None:
@@ -363,8 +576,8 @@ class ResultsPanel(QtWidgets.QWidget):
             return
         z = next(iter(self._result.soz_results.values()))
         mode = self.table_mode.value()
-        if mode == "visits" and z.visits is not None:
-            df = z.visits.copy()
+        if mode == "visits":
+            df = z.visits.copy() if z.visits is not None else pd.DataFrame()
         elif mode == "frames":
             df = z.per_frame.drop(columns=[c for c in ("solvent_ids", "frame_fp") if c in z.per_frame.columns]).copy()
         else:
@@ -372,6 +585,7 @@ class ResultsPanel(QtWidgets.QWidget):
                     "mean_res_time_cont_complete", "max_res_time_cont", "time_in_zone", "entries"]
             df = z.per_solvent[[c for c in cols if c in z.per_solvent.columns]].copy()
         self.table.set_frame(df)
+        self._table_dirty = False
 
     def set_cursor(self, sample: int) -> None:
         self.timeline.set_cursor(sample)
